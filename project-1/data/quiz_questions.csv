@@ -1,0 +1,16 @@
+question_id,question_text,skill,difficulty,option_a,option_b,option_c,option_d,correct_option,points
+Q01,Solve for x: 2x + 6 = 14,linear_equations,easy,A) x = 3,B) x = 4,C) x = 5,D) x = 8,B,1
+Q02,Solve for x: 3(x - 2) = 2x + 5,linear_equations,medium,A) x = 7,B) x = 9,C) x = 11,D) x = 13,C,2
+Q03,Solve for x: (x + 1)/2 - (x - 3)/3 = 2,linear_equations,hard,A) x = 1,B) x = 3,C) x = 6,D) x = 9,B,3
+Q04,"If x + y = 9 and x - y = 3, what is x?",systems_of_equations,easy,A) 3,B) 5,C) 6,D) 12,C,1
+Q05,"If 2x + y = 10 and x - y = 2, what is y?",systems_of_equations,medium,A) 1,B) 2,C) 3,D) 4,B,2
+Q06,"If 2x + 3y = 13 and 3x - 2y = 0, what is the product x*y?",systems_of_equations,hard,A) 5,B) 6,C) 12,D) 13,B,3
+Q07,Which values of x satisfy x^2 = 25?,quadratic_equations,easy,A) x = 5 only,B) x = -5 only,C) x = 5 or x = -5,D) x = 25,C,1
+Q08,Solve: x^2 - 5x + 6 = 0,quadratic_equations,medium,A) x = 1 or x = 6,B) x = 2 or x = 3,C) x = -2 or x = -3,D) x = -1 or x = -6,B,2
+Q09,For which value of k does 2x^2 - 4x + k = 0 have exactly one real solution?,quadratic_equations,hard,A) k = 1,B) k = 2,C) k = 4,D) k = 8,B,3
+Q10,Simplify: x^3 * x^4,exponent_rules,easy,A) x^12,B) x^7,C) 2x^7,D) x^1,B,1
+Q11,Simplify: (2x^3)^2,exponent_rules,medium,A) 2x^6,B) 4x^5,C) 4x^6,D) 2x^5,C,2
+Q12,Simplify: (x^5 * x^-2) / x^-1,exponent_rules,hard,A) x^2,B) x^4,C) x^6,D) x^8,B,3
+Q13,"If f(x) = 3x - 2, what is f(4)?",functions_and_graphs,easy,A) 6,B) 10,C) 12,D) 14,B,1
+Q14,"What is the slope of the line through (1, 2) and (3, 8)?",functions_and_graphs,medium,A) 2,B) 3,C) 4,D) 6,B,2
+Q15,What is the minimum value of f(x) = x^2 - 4x + 3?,functions_and_graphs,hard,A) -3,B) -1,C) 1,D) 3,B,3
