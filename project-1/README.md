@@ -3,6 +3,25 @@
 **Source system:** synthetic CSV files (quiz_questions.csv, student_responses.csv)
 **Destination system:** Notion API (teacher report page)
 
+## Running tests
+
+Open PowerShell in `project-1`. If you haven't created the virtual environment yet, run `python -m venv .venv` first.
+
+Activate the environment and install the dependencies on first setup.
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+With the environment active, run the full test suite.
+
+```powershell
+python -m pytest
+```
+
+Pytest uses `pytest.ini` to discover tests in `tests/`.
+
 ## Success criteria
 
 | # | Criterion | How it is measured | Target |
