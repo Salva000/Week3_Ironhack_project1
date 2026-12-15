@@ -1,0 +1,39 @@
+{
+  "student_id": "S001",
+  "exercises": [
+    {
+      "question_id": "Q02",
+      "answer_type": "missing",
+      "skill": "linear_equations",
+      "difficulty": "medium",
+      "explanation": "Expand to get 3x - 6 = 2x + 5. Subtract 2x from both sides to get x - 6 = 5, then add 6 to get x = 11.",
+      "practice_questions": [
+        {
+          "question": "Solve for x: 4(x - 2) = 3x + 1.",
+          "teacher_solution": "Expand to get 4x - 8 = 3x + 1. Subtract 3x from both sides, then add 8 to get x = 9."
+        },
+        {
+          "question": "Solve for x: 5(x + 1) = 3x + 17.",
+          "teacher_solution": "Expand to get 5x + 5 = 3x + 17. Subtract 3x and then 5 from both sides to get 2x = 12. Divide by 2 to get x = 6."
+        }
+      ]
+    },
+    {
+      "question_id": "Q04",
+      "answer_type": "incorrect",
+      "skill": "systems_of_equations",
+      "difficulty": "easy",
+      "explanation": "Option D gives 12, the sum of the right sides. Adding the equations cancels y and gives 2x = 12. Divide by 2 to get x = 6 (option C).",
+      "practice_questions": [
+        {
+          "question": "If x + y = 11 and x - y = 5, what is x?",
+          "teacher_solution": "Add the equations to eliminate y. This gives 2x = 16, so x = 8."
+        },
+        {
+          "question": "If x + y = 13 and x - y = 1, what is x?",
+          "teacher_solution": "Adding cancels y and gives 2x = 14. Divide by 2 to get x = 7."
+        }
+      ]
+    }
+  ]
+}

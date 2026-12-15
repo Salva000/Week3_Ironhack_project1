@@ -1,0 +1,202 @@
+"""Check Notion connectivity or run the synthetic quiz demonstration."""
+import argparse
+
+if __package__:
+    from .sample_report import sample_report, sample_blocks
+else:
+    from sample_report import sample_report, sample_blocks
+import os
+from pathlib import Path
+from time import sleep
+from uuid import UUID
+
+import requests
+from dotenv import load_dotenv
+
+API = "https://api.notion.com/v1/"
+TITLE = "Ironhack - Notion connectivity test"
+
+
+class NotionError(Exception):
+    """Safe to display without exposing credentials or page identifiers."""
+
+
+# Read a required setting without echoing its value.
+def setting(name):
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise NotionError(f"Missing {name}")
+    return value
+
+
+# Normalize Notion IDs before comparing them or using them in URLs.
+def page_id(value):
+    try:
+        return str(UUID(str(value)))
+    except ValueError:
+        raise NotionError("Invalid Notion page identifier.") from None
+
+
+# Validate the configuration before making any requests.
+def configuration():
+    token = setting("NOTION_API_KEY")
+    try:
+        parent = page_id(setting("NOTION_PARENT_PAGE_ID"))
+    except NotionError:
+        raise NotionError("Missing or invalid NOTION_PARENT_PAGE_ID") from None
+    headers = {"Authorization": "Bearer " + token, "Notion-Version": "2026-03-11"}
+    return headers, parent
+
+
+# Retry transient reads and explicit rate limits. Never replay an uncertain write.
+def request(headers, method, route, **kwargs):
+    for attempt in range(3):
+        delay = 2 ** attempt
+        try:
+            reply = requests.request(method, API + route, headers=headers,
+                                     timeout=15, allow_redirects=False, **kwargs)
+        except requests.RequestException:
+            if method == "POST":
+                raise NotionError("Delivery uncertain. Check Notion before retrying.") from None
+            failure = "Notion connection failed."
+        else:
+            status = reply.status_code
+            if 200 <= status < 300:
+                try:
+                    data = reply.json()
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    raise NotionError("Invalid Notion response. Check the page before retrying.")
+                return data
+            failure = f"Notion returned HTTP {status}."
+            if status == 429:
+                wait = reply.headers.get("Retry-After", "")
+                if wait.isdigit():
+                    delay = max(delay, int(wait))
+            elif method == "POST" and status >= 500:
+                raise NotionError(failure + " Delivery uncertain. Check Notion before retrying.")
+            elif status not in (500, 502, 503, 504):
+                raise NotionError(failure + " Check credentials and page permissions.")
+        if attempt < 2:
+            sleep(delay)
+    raise NotionError(failure + " Retry limit reached.")
+
+
+# Search every page of child blocks before deciding whether to create a page.
+def find_test_page(headers, parent, title=TITLE):
+    params = {}
+    found = None
+    while True:
+        data = request(headers, "GET", f"blocks/{parent}/children", params=params)
+        if not isinstance(data.get("results"), list) or not isinstance(data.get("has_more"), bool):
+            raise NotionError("Incomplete Notion lookup. Creation stopped.")
+        for block in data["results"]:
+            if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+                raise NotionError("Invalid child block. Creation stopped.")
+            if block["type"] == "child_page":
+                child = block.get("child_page")
+                if not isinstance(child, dict) or not isinstance(child.get("title"), str):
+                    raise NotionError("Missing child page title. Creation stopped.")
+                if child["title"] == title:
+                    if found:
+                        raise NotionError("Multiple matching pages found. Please review them.")
+                    found = page_id(block.get("id"))
+        if not data["has_more"]:
+            return found
+        cursor = data.get("next_cursor")
+        if not cursor or cursor == params.get("start_cursor"):
+            raise NotionError("Incomplete Notion pagination. Creation stopped.")
+        params = {"start_cursor": cursor}
+
+
+# Send only fixed test content to the configured parent.
+def create_test_page(headers, parent):
+    text = "Python connectivity test only. No student data or LLM calls."
+    payload = {
+        "parent": {"page_id": parent},
+        "properties": {"title": {"title": [{"type": "text", "text": {"content": TITLE}}]}},
+        "children": [{"object": "block", "type": "paragraph", "paragraph": {
+            "rich_text": [{"type": "text", "text": {"content": text}}]}}],
+    }
+    created = request(headers, "POST", "pages", json=payload)
+    return page_id(created.get("id"))
+
+
+# Verify access, reuse the existing test page and confirm its parent.
+def check_notion(create=False):
+    headers, parent = configuration()
+    request(headers, "GET", "users/me")
+    request(headers, "GET", f"pages/{parent}")
+    child = find_test_page(headers, parent)
+    action = "Existing"
+    if not child:
+        if not create:
+            return "Parent accessible. Test page absent. Use --create-test-page to create it."
+        child = create_test_page(headers, parent)
+        action = "Created"
+    page = request(headers, "GET", f"pages/{child}")
+    if page_id(page.get("parent", {}).get("page_id")) != parent:
+        raise NotionError("Test page belongs to a different parent.")
+    return f"{action} test page verified under the configured parent."
+
+
+# Verify the demo marker and all visible text before accepting an existing page.
+def verify_sample(headers, child, parent, blocks):
+    page = request(headers, "GET", f"pages/{child}")
+    if page_id(page.get("parent", {}).get("page_id")) != parent:
+        raise NotionError("Unexpected report parent.")
+    content = request(headers, "GET", f"blocks/{child}/children", params={"page_size": 100})
+    actual = content.get("results", [])
+    if content.get("has_more", True) or len(actual) != len(blocks):
+        raise NotionError("Report length differs. Review in Notion before retrying.")
+    for received, expected in zip(actual, blocks):
+        kind = expected["type"]
+        text = "".join(t["plain_text"] for t in received.get(kind, {}).get("rich_text", []))
+        if text != expected[kind]["rich_text"][0]["text"]["content"]:
+            raise NotionError("Same title but different content. Review in Notion.")
+
+
+# Only the validated synthetic example can use this delivery path.
+def run_sample(publish=False):
+    report = sample_report()
+    blocks = sample_blocks(report)
+    title = report["title"]
+    if not publish:
+        student = report["students"][0]
+        return (f"Sample validated: {student['student_id']}, "
+                f"{student['score']}/{student['max_score']} points, "
+                f"{len(student['exercises'])} exercises, {len(blocks)} blocks. Offline only.")
+    headers, parent = configuration()
+    child = find_test_page(headers, parent, title)
+    action = "Existing sample verified. Duplicate skipped."
+    if not child:
+        payload = {"parent": {"page_id": parent}, "children": blocks,
+                   "properties": {"title": {"title": [{"type": "text", "text": {"content": title}}]}}}
+        child = page_id(request(headers, "POST", "pages", json=payload).get("id"))
+        action = "Synthetic report created and verified."
+    verify_sample(headers, child, parent, blocks)
+    return action
+
+
+# Default to read-only access and report failures with a nonzero exit code.
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sample", action="store_true", help="Validate the sample offline")
+    mode.add_argument("--publish-sample", action="store_true", help="Send the demo to a teacher-only parent")
+    mode.add_argument("--create-test-page", action="store_true",
+                        help="Create the connectivity test page only if absent.")
+    args = parser.parse_args()
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    try:
+        if args.sample or args.publish_sample:
+            print(run_sample(args.publish_sample))
+        else:
+            print(check_notion(args.create_test_page))
+    except (NotionError, ValueError, OSError, KeyError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
+if __name__ == "__main__":
+    main()

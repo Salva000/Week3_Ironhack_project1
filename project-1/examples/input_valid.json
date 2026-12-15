@@ -1,0 +1,54 @@
+{
+  "quiz_questions": [
+    {
+      "question_id": "Q01",
+      "question_text": "Solve for x: 2x + 6 = 14",
+      "skill": "linear_equations",
+      "difficulty": "easy",
+      "option_a": "A) x = 3",
+      "option_b": "B) x = 4",
+      "option_c": "C) x = 5",
+      "option_d": "D) x = 8",
+      "correct_option": "B",
+      "points": "1"
+    },
+    {
+      "question_id": "Q02",
+      "question_text": "Solve for x: 3(x - 2) = 2x + 5",
+      "skill": "linear_equations",
+      "difficulty": "medium",
+      "option_a": "A) x = 7",
+      "option_b": "B) x = 9",
+      "option_c": "C) x = 11",
+      "option_d": "D) x = 13",
+      "correct_option": "C",
+      "points": "2"
+    },
+    {
+      "question_id": "Q04",
+      "question_text": "If x + y = 9 and x - y = 3, what is x?",
+      "skill": "systems_of_equations",
+      "difficulty": "easy",
+      "option_a": "A) 3",
+      "option_b": "B) 5",
+      "option_c": "C) 6",
+      "option_d": "D) 12",
+      "correct_option": "C",
+      "points": "1"
+    }
+  ],
+  "student_responses": [
+    {
+      "submission_id": "QUIZ001-S001",
+      "student_id": "S001",
+      "question_id": "Q01",
+      "selected_option": "B"
+    },
+    {
+      "submission_id": "QUIZ001-S001",
+      "student_id": "S001",
+      "question_id": "Q04",
+      "selected_option": "D"
+    }
+  ]
+}
