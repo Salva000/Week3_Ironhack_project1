@@ -1,21 +1,21 @@
 # agents.md – Project 1: Quiz Results to Teacher Report
 
 ## 1. Project purpose
-Teachers lack a quick way to see which skills each student is missing after a quiz. This integration reads synthetic maths quiz results from CSV files, grades them in Python, asks an LLM to write feedback and one practice exercise per wrong answer, validates everything, and creates a teacher-review report page in Notion.
+Teachers lack a quick way to see which skills each student is missing after a quiz. This integration reads synthetic maths quiz results from CSV files, grades them in Python, asks an LLM to write an explanation and two distinct practice questions, with teacher-only worked solutions, for each incorrect or skipped answer, validates everything, and creates a teacher-review report page in Notion.
 
 You are helping implement this one integration. Read `contracts.md` before writing any code.
 
 ## 2. Active scope
 - Source: `data/quiz_questions.csv` (answer key) and `data/student_responses.csv` (answers).
 - Destination: Notion API, one child page per run under the page in `NOTION_PARENT_PAGE_ID`.
-- One LLM call per student, only if the student has at least one wrong answer.
+- One LLM call per student, only if the student has at least one incorrect or skipped answer.
 - Python does ALL grading, scoring, validation, routing and duplicate checks.
 - The LLM ONLY writes feedback text and exercise text.
 
 ## 3. System contracts (summary; full rules in `contracts.md`)
 - **Input:** each row needs `submission_id`, `student_id`, `question_id`, `selected_option` (A–D). Invalid rows are rejected, logged with a reason, and never counted as wrong answers. Missing columns or an empty file reject the whole file.
-- **LLM:** receives only `student_id` and that student's wrong answers. Returns JSON only: `student_id` and a list of `exercises` (`question_id`, `skill`, `feedback`, `exercise_text`). It must not invent scores, IDs, skills or points.
-- **Output:** only validated results go to Notion. Every exercise must match one of the student's wrong answers and carry `submission_id` and `question_id`.
+- **LLM:** receives only `student_id` and that student's eligible incorrect and skipped questions. Returns JSON only: `student_id` and a list of `exercises` (`question_id`, `answer_type`, `skill`, `difficulty`, `explanation`, `practice_questions`). Each exercise has exactly two distinct `practice_questions`, each with `question` and a `teacher_solution` for teachers only. The LLM must not invent or change identifiers, grades, points, skills or difficulties.
+- **Output:** only validated results go to Notion. Every exercise must match one of the student's eligible incorrect or skipped questions. Python attaches `submission_id` and `question_id` to each validated report exercise.
 - If `contracts.md` and this file disagree, stop and ask. Do not choose silently.
 
 ## 4. Repository map

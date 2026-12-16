@@ -1,0 +1,76 @@
+{
+  "input": {
+    "student_id": "S900",
+    "items": [
+      {
+        "question_id": "Q07",
+        "answer_type": "missing",
+        "skill": "quadratic_equations",
+        "difficulty": "medium",
+        "question_text": "Solve for x: x^2 - 7x + 12 = 0",
+        "selected_option": null,
+        "options": {
+          "A": "x = 3 or x = 4",
+          "B": "x = -3 or x = -4",
+          "C": "x = 2 or x = 6",
+          "D": "x = -2 or x = -6"
+        },
+        "correct_option": "A"
+      },
+      {
+        "question_id": "Q12",
+        "answer_type": "incorrect",
+        "skill": "exponent_rules",
+        "difficulty": "easy",
+        "question_text": "Simplify: 2^3 * 2^4",
+        "selected_option": "B",
+        "options": {
+          "A": "2^7",
+          "B": "2^12",
+          "C": "4^7",
+          "D": "4^12"
+        },
+        "correct_option": "A"
+      }
+    ]
+  },
+  "output": {
+    "student_id": "S900",
+    "exercises": [
+      {
+        "question_id": "Q07",
+        "answer_type": "missing",
+        "skill": "quadratic_equations",
+        "difficulty": "medium",
+        "explanation": "Factor x^2 - 7x + 12 as (x - 3)(x - 4) = 0. Set each factor equal to zero to get x = 3 or x = 4 (option A).",
+        "practice_questions": [
+          {
+            "question": "Find the positive solution of x^2 - 3x - 10 = 0.",
+            "teacher_solution": "Factor to get (x - 5)(x + 2) = 0. The solutions are x = 5 and x = -2, so the positive solution is x = 5."
+          },
+          {
+            "question": "Find the larger solution of x^2 + 3x - 10 = 0.",
+            "teacher_solution": "Factor to get (x + 5)(x - 2) = 0. The solutions are x = -5 and x = 2, so the larger solution is x = 2."
+          }
+        ]
+      },
+      {
+        "question_id": "Q12",
+        "answer_type": "incorrect",
+        "skill": "exponent_rules",
+        "difficulty": "easy",
+        "explanation": "When multiplying powers with the same base, add the exponents: 2^3 * 2^4 = 2^(3 + 4) = 2^7 (option A). Option B multiplies the exponents instead, which is incorrect.",
+        "practice_questions": [
+          {
+            "question": "Simplify: 5^2 * 5^3.",
+            "teacher_solution": "Add the exponents: 5^(2 + 3) = 5^5."
+          },
+          {
+            "question": "Simplify: x^4 / x^2 for x != 0.",
+            "teacher_solution": "Subtract the exponents: x^(4 - 2) = x^2."
+          }
+        ]
+      }
+    ]
+  }
+}
