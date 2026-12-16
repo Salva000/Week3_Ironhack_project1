@@ -1,14 +1,19 @@
 import copy
 import json
+import logging
 import re
 
 import pytest
+import requests
 
 from src.grading import grade_quiz
 from src.input_validation import POINTS, SKILLS
-from src.llm_transform import build_llm_payload, build_prompt
+from src.llm_transform import (API, LLMError, build_llm_payload, build_prompt,
+                               call_llm, generate_student_exercises, response_format)
 from src.output_validation import validate_llm_response
 from src.sample_report import EXAMPLES, sample_inputs
+
+SECRET = "sk-test-secret-key-must-not-leak"
 
 
 # Load the synthetic S001 example through real validation and grading.
@@ -158,3 +163,219 @@ def test_worked_example_passes_validation():
                  for item in items}
     raw = json.dumps(example["output"])
     assert validate_llm_response(raw, student, questions) == example["output"]["exercises"]
+
+
+# Configure a fake key and model without loading a real .env file.
+@pytest.fixture
+def openai_env(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-test")
+    monkeypatch.setenv("OPENAI_MAX_OUTPUT_TOKENS", "1234")
+    monkeypatch.setenv("OPENAI_USE_TEMPERATURE", "false")
+
+
+# Build a small fake HTTP response.
+class FakeResponse:
+    def __init__(self, status=200, data=None):
+        self.status_code = status
+        self.data = data
+
+    def json(self):
+        return self.data
+
+
+# Wrap raw reply text in the Responses API envelope.
+def response_with(text, status="completed"):
+    return FakeResponse(200, {
+        "status": status,
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
+    })
+
+
+# Return one valid S001 raw reply.
+def valid_reply():
+    return (EXAMPLES / "llm_response.json").read_text(encoding="utf8")
+
+
+# Send a fixed sequence of fake replies and record calls.
+def fake_post(*replies):
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        reply = replies[len(calls) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    return post, calls
+
+
+# The strict schema uses only supported keywords and lists all required fields.
+def test_response_schema_is_strict():
+    schema = response_format()["schema"]
+
+    def objects(node):
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                yield node
+            for value in node.values():
+                yield from objects(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from objects(value)
+
+    for item in objects(schema):
+        assert item["additionalProperties"] is False
+        assert set(item["required"]) == set(item["properties"])
+    assert not re.search(r"minItems|maxItems|minLength|maxLength|pattern|format",
+                         json.dumps(schema))
+    practice = schema["properties"]["exercises"]["items"]["properties"]["practice_questions"]
+    assert practice["type"] == "array" and "minItems" not in practice
+    assert schema["properties"]["exercises"]["items"]["properties"]["skill"]["enum"] == sorted(SKILLS)
+    assert schema["properties"]["exercises"]["items"]["properties"]["difficulty"]["enum"] == list(POINTS)
+
+
+# A valid raw reply is returned unchanged and passes validation.
+def test_valid_reply(openai_env):
+    text = "\n" + valid_reply() + "\n"
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(response_with(text))
+    raw = call_llm(build_llm_payload(grade, questions, answers), post=post)
+    assert raw == text
+    assert calls[0][0] == API
+    body = calls[0][1]["json"]
+    assert body["model"] == "gpt-test"
+    assert body["max_output_tokens"] == 1234
+    assert "temperature" not in body
+    assert body["text"]["format"] == response_format()
+    post, calls = fake_post(response_with(text))
+    assert generate_student_exercises(grade, questions, answers, post=post) == json.loads(text)["exercises"]
+
+
+# Temperature is sent only when the environment flag is true.
+def test_temperature_is_optional(openai_env, monkeypatch):
+    grade, questions, answers = graded_sample()
+    payload = build_llm_payload(grade, questions, answers)
+    post, calls = fake_post(response_with(valid_reply()), response_with(valid_reply()))
+    call_llm(payload, post=post)
+    assert "temperature" not in calls[0][1]["json"]
+    monkeypatch.setenv("OPENAI_USE_TEMPERATURE", "true")
+    call_llm(payload, post=post)
+    assert calls[1][1]["json"]["temperature"] == 0.1
+
+
+# Invalid model output fails clearly and is never retried or repaired.
+@pytest.mark.parametrize("text", [
+    "{",
+    "```json\n" + valid_reply() + "\n```",
+    json.dumps({k: v for k, v in json.loads(valid_reply()).items() if k != "student_id"}),
+])
+def test_invalid_reply_not_retried(openai_env, text):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(response_with(text))
+    with pytest.raises(LLMError, match="LLM reply rejected") as caught:
+        generate_student_exercises(grade, questions, answers, post=post)
+    assert len(calls) == 1
+    assert SECRET not in str(caught.value)
+
+
+# A reply missing an exercise field is rejected without exposing the key.
+def test_missing_field_rejected(openai_env):
+    reply = json.loads(valid_reply())
+    del reply["exercises"][0]["explanation"]
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(response_with(json.dumps(reply)))
+    with pytest.raises(LLMError, match="LLM reply rejected") as caught:
+        generate_student_exercises(grade, questions, answers, post=post)
+    assert len(calls) == 1
+    assert SECRET not in str(caught.value)
+
+
+# Timeouts use three attempts and two pauses, then fail clearly.
+def test_timeout_retries(openai_env):
+    grade, questions, answers = graded_sample()
+    pauses = []
+    post, calls = fake_post(requests.Timeout(), requests.Timeout(), requests.Timeout())
+    with pytest.raises(LLMError, match="timed out") as caught:
+        generate_student_exercises(grade, questions, answers, post=post, pause=pauses.append)
+    assert len(calls) == 3 and pauses == [1, 2]
+    assert SECRET not in str(caught.value)
+
+
+# HTTP 401 fails immediately with no retry or key leak.
+def test_http_401(openai_env):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(FakeResponse(401, {"error": {"message": SECRET}}))
+    with pytest.raises(LLMError, match="HTTP 401") as caught:
+        generate_student_exercises(grade, questions, answers, post=post)
+    assert len(calls) == 1
+    assert SECRET not in str(caught.value)
+
+
+# HTTP 400 names the rejected request parameter, never the body or key.
+@pytest.mark.parametrize("param", ["temperature", "max_output_tokens"])
+def test_http_400_names_parameter(openai_env, param):
+    grade, questions, answers = graded_sample()
+    error = {"error": {"param": param, "message": f"Rejected {param}. {SECRET}"}}
+    post, calls = fake_post(FakeResponse(400, error))
+    with pytest.raises(LLMError, match=f"rejected parameter {param}") as caught:
+        generate_student_exercises(grade, questions, answers, post=post)
+    assert len(calls) == 1
+    assert SECRET not in str(caught.value)
+
+
+# HTTP 429 waits and then succeeds on the retry.
+def test_http_429_then_success(openai_env):
+    grade, questions, answers = graded_sample()
+    pauses = []
+    post, calls = fake_post(FakeResponse(429), response_with(valid_reply()))
+    result = generate_student_exercises(grade, questions, answers, post=post, pause=pauses.append)
+    assert result == json.loads(valid_reply())["exercises"]
+    assert len(calls) == 2 and pauses == [1]
+
+
+# A missing key or model stops before any network boundary is called.
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY", "OPENAI_MODEL"])
+def test_missing_configuration(openai_env, monkeypatch, name):
+    monkeypatch.delenv(name)
+    grade, questions, answers = graded_sample()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("network boundary was called")
+
+    with pytest.raises(LLMError, match=f"Missing {name}"):
+        generate_student_exercises(grade, questions, answers, post=forbidden)
+
+
+# Refusals and incomplete responses fail without retry or key leakage.
+@pytest.mark.parametrize("reply,match", [
+    (FakeResponse(200, {"status": "completed", "output": [{"type": "message", "content": [
+        {"type": "refusal", "refusal": "cannot help"}]}]}), "refused"),
+    (FakeResponse(200, {"status": "incomplete", "output": []}), "incomplete or failed"),
+])
+def test_refused_or_incomplete(openai_env, reply, match):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(reply)
+    with pytest.raises(LLMError, match=match) as caught:
+        generate_student_exercises(grade, questions, answers, post=post)
+    assert len(calls) == 1
+    assert SECRET not in str(caught.value)
+
+
+# Errors and logging never print the key.
+def test_no_key_leak_in_output(openai_env, capsys, caplog):
+    caplog.set_level(logging.DEBUG)
+    grade, questions, answers = graded_sample()
+
+    def forbidden(*args, **kwargs):
+        raise requests.Timeout()
+
+    for _ in range(2):
+        try:
+            generate_student_exercises(grade, questions, answers, post=forbidden,
+                                       pause=lambda seconds: None)
+        except LLMError:
+            pass
+    captured = capsys.readouterr()
+    assert SECRET not in captured.out + captured.err + caplog.text
