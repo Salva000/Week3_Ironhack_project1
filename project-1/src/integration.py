@@ -1,11 +1,9 @@
 """Check Notion connectivity or run the synthetic quiz demonstration."""
 import argparse
-
-if __package__:
-    from .sample_report import sample_report, sample_blocks
-else:
-    from sample_report import sample_report, sample_blocks
+import json
 import os
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from time import sleep
 from uuid import UUID
@@ -13,8 +11,21 @@ from uuid import UUID
 import requests
 from dotenv import load_dotenv
 
+if __package__:
+    from .grading import grade_quiz
+    from .llm_transform import LLMError, build_llm_payload, build_prompt, call_llm
+    from .output_validation import build_report, validate_llm_response
+    from .sample_report import EXAMPLES, sample_blocks, sample_inputs, sample_report
+else:
+    from grading import grade_quiz
+    from llm_transform import LLMError, build_llm_payload, build_prompt, call_llm
+    from output_validation import build_report, validate_llm_response
+    from sample_report import EXAMPLES, sample_blocks, sample_inputs, sample_report
+
 API = "https://api.notion.com/v1/"
 TITLE = "Ironhack - Notion connectivity test"
+ROOT = Path(__file__).resolve().parents[1]
+EVIDENCE = ROOT / "evidence_local"
 
 
 class NotionError(Exception):
@@ -157,6 +168,88 @@ def verify_sample(headers, child, parent, blocks):
             raise NotionError("Same title but different content. Review in Notion.")
 
 
+def evidence_folder(student_id, folder=EVIDENCE):
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", student_id) or "student"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    path = Path(folder) / f"{safe}_{stamp}"
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+def write_json(path, data):
+    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def usage_text(usage):
+    if not isinstance(usage, dict):
+        return "tokens=unavailable"
+    fields = [f"{name}={usage[name]}" for name in
+              ("input_tokens", "output_tokens", "total_tokens") if name in usage]
+    return "tokens=" + (", ".join(fields) if fields else "unavailable")
+
+
+def run_live_student(student_id, folder=EVIDENCE, post=None, pause=None):
+    validation = sample_inputs(EXAMPLES)
+    if not validation["can_grade"]:
+        raise ValueError(validation["stop_reason"])
+    grades = grade_quiz(validation)
+    matches = [s for s in grades["students"] if s["student_id"] == student_id]
+    if len(matches) != 1:
+        raise ValueError(f"Unknown student ID: {student_id}")
+    student = matches[0]
+    if not student["needs_learning_support"]:
+        raise ValueError(f"{student_id} has no incorrect or missing answers; no LLM call made")
+    questions = validation["questions"]["valid_rows"]
+    answers = {(row["student_id"], row["question_id"]): row["selected_option"]
+               for row in validation["responses"]["valid_rows"]}
+    payload = build_llm_payload(student, questions, answers)
+    prompt = build_prompt(payload)
+    run_dir = evidence_folder(student_id, folder)
+    write_json(run_dir / "payload.json", payload)
+    (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+    metadata = {"student_id": student_id, "status": "started", "model": None,
+                "retries": 0, "usage": None}
+    write_json(run_dir / "run.json", metadata)
+    diagnostics = {}
+    try:
+        raw = call_llm(payload, post=post, pause=pause, diagnostics=diagnostics)
+    except LLMError as exc:
+        metadata.update(diagnostics)
+        metadata.update(status="failed", error=str(exc))
+        write_json(run_dir / "run.json", metadata)
+        (run_dir / "error.txt").write_text(str(exc), encoding="utf-8")
+        raise
+    (run_dir / "raw_reply.txt").write_text(raw, encoding="utf-8")
+    metadata.update(diagnostics)
+    metadata["status"] = "reply_received"
+    write_json(run_dir / "run.json", metadata)
+    try:
+        validate_llm_response(raw, student, questions)
+        report = build_report(validation, grades, {student_id: raw})
+    except (ValueError, KeyError) as exc:
+        metadata.update(status="validation_failed", error=str(exc))
+        write_json(run_dir / "run.json", metadata)
+        (run_dir / "error.txt").write_text(str(exc), encoding="utf-8")
+        raise LLMError(f"Live reply rejected: {exc}") from None
+    write_json(run_dir / "report.json", report)
+    metadata["status"] = "validated"
+    write_json(run_dir / "run.json", metadata)
+    return report, run_dir, diagnostics
+
+
+def live_summary(report, run_dir, diagnostics, student_id):
+    student = next(s for s in report["students"] if s["student_id"] == student_id)
+    return "\n".join([
+        f"Live validated: {student_id}, {student['score']}/{student['max_score']} points, "
+        f"{len(student['exercises'])} exercises.",
+        f"Model: {diagnostics.get('model') or 'unknown'} | "
+        f"Retries: {diagnostics.get('retries', 0)} | "
+        f"{usage_text(diagnostics.get('usage'))}",
+        f"Evidence: {run_dir}",
+        "No Notion page created.",
+    ])
+
+
 # Only the validated synthetic example can use this delivery path.
 def run_sample(publish=False):
     report = sample_report()
@@ -187,14 +280,19 @@ def main():
     mode.add_argument("--publish-sample", action="store_true", help="Send the demo to a teacher-only parent")
     mode.add_argument("--create-test-page", action="store_true",
                         help="Create the connectivity test page only if absent.")
+    mode.add_argument("--live-student", metavar="STUDENT_ID",
+                      help="Run one live LLM call for one student without publishing.")
     args = parser.parse_args()
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     try:
         if args.sample or args.publish_sample:
             print(run_sample(args.publish_sample))
+        elif args.live_student is not None:
+            report, run_dir, diagnostics = run_live_student(args.live_student)
+            print(live_summary(report, run_dir, diagnostics, args.live_student))
         else:
             print(check_notion(args.create_test_page))
-    except (NotionError, ValueError, OSError, KeyError) as exc:
+    except (NotionError, LLMError, ValueError, OSError, KeyError) as exc:
         raise SystemExit(str(exc)) from None
 
 

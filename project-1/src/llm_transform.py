@@ -23,7 +23,9 @@ TIMEOUT = 30
 DEFAULT_MAX_OUTPUT_TOKENS = 2000
 TEMPERATURE = 0.1
 ATTEMPTS = 3
-REQUEST_FIELDS = ("model", "input", "temperature", "max_output_tokens", "store", "text")
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+REQUEST_FIELDS = ("model", "input", "temperature", "max_output_tokens", "store", "text",
+                  "reasoning", "reasoning.effort")
 
 
 class LLMError(Exception):
@@ -91,6 +93,15 @@ def settings():
         raise LLMError("OPENAI_MAX_OUTPUT_TOKENS must be at least 16")
     use_temperature = os.getenv("OPENAI_USE_TEMPERATURE", "").strip().lower() == "true"
     return key, model, limit, use_temperature
+
+
+def reasoning_effort():
+    effort = os.getenv("OPENAI_REASONING_EFFORT", "").strip().lower()
+    if not effort:
+        return None
+    if effort not in REASONING_EFFORTS:
+        raise LLMError("Invalid OPENAI_REASONING_EFFORT")
+    return effort
 
 
 # Name only a known request parameter rejected by a 400 response.
@@ -191,8 +202,9 @@ def reply_text(data):
 
 
 # Send one prompt with bounded retries and return the raw reply text unchanged.
-def call_llm(payload, post=None, pause=None):
+def call_llm(payload, post=None, pause=None, diagnostics=None):
     key, model, limit, use_temperature = settings()
+    effort = reasoning_effort()
     prompt = build_prompt(payload)
     send = post or requests.post
     wait = pause or time.sleep
@@ -206,8 +218,14 @@ def call_llm(payload, post=None, pause=None):
     }
     if use_temperature:
         body["temperature"] = TEMPERATURE
+    if effort:
+        body["reasoning"] = {"effort": effort}
+    if diagnostics is not None:
+        diagnostics.update(model=model, retries=0, usage=None)
     failure = "OpenAI request failed."
     for attempt in range(ATTEMPTS):
+        if diagnostics is not None:
+            diagnostics["retries"] = attempt
         try:
             reply = send(API, headers=headers, json=body, timeout=TIMEOUT)
         except requests.Timeout:
@@ -223,6 +241,8 @@ def call_llm(payload, post=None, pause=None):
                     data = reply.json()
                 except ValueError:
                     raise LLMError("Invalid OpenAI response.") from None
+                if diagnostics is not None and isinstance(data, dict):
+                    diagnostics["usage"] = data.get("usage")
                 return reply_text(data)
             if status == 400:
                 param = rejected_parameter(reply)
@@ -238,11 +258,12 @@ def call_llm(payload, post=None, pause=None):
 
 
 # Build, call and validate one student's learning support before returning it.
-def generate_student_exercises(student, questions, answers, post=None, pause=None):
+def generate_student_exercises(student, questions, answers, post=None, pause=None,
+                               diagnostics=None):
     payload = build_llm_payload(student, questions, answers)
     if payload is None:
         return []
-    raw = call_llm(payload, post, pause)
+    raw = call_llm(payload, post, pause, diagnostics)
     try:
         return validate_llm_response(raw, student, questions)
     except ValueError as exc:

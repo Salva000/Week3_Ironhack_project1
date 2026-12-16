@@ -265,6 +265,55 @@ def test_temperature_is_optional(openai_env, monkeypatch):
     assert calls[1][1]["json"]["temperature"] == 0.1
 
 
+def test_reasoning_effort_is_optional(openai_env, monkeypatch):
+    monkeypatch.delenv("OPENAI_REASONING_EFFORT", raising=False)
+    grade, questions, answers = graded_sample()
+    payload = build_llm_payload(grade, questions, answers)
+    post, calls = fake_post(response_with(valid_reply()), response_with(valid_reply()))
+    call_llm(payload, post=post)
+    assert "reasoning" not in calls[0][1]["json"]
+    monkeypatch.setenv("OPENAI_REASONING_EFFORT", "HIGH")
+    call_llm(payload, post=post)
+    assert calls[1][1]["json"]["reasoning"] == {"effort": "high"}
+
+
+def test_invalid_reasoning_effort_stops_before_network(openai_env, monkeypatch):
+    monkeypatch.setenv("OPENAI_REASONING_EFFORT", "extreme")
+    grade, questions, answers = graded_sample()
+    payload = build_llm_payload(grade, questions, answers)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("network boundary was called")
+
+    with pytest.raises(LLMError, match="OPENAI_REASONING_EFFORT"):
+        call_llm(payload, post=forbidden)
+
+
+def test_call_diagnostics(openai_env):
+    grade, questions, answers = graded_sample()
+    reply = response_with(valid_reply())
+    reply.data["usage"] = {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30}
+    post, calls = fake_post(reply)
+    diagnostics = {}
+    call_llm(build_llm_payload(grade, questions, answers), post=post,
+             diagnostics=diagnostics)
+    assert diagnostics == {
+        "model": "gpt-test",
+        "retries": 0,
+        "usage": {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30},
+    }
+
+
+def test_diagnostics_count_retries(openai_env):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(FakeResponse(429), response_with(valid_reply()))
+    diagnostics = {}
+    call_llm(build_llm_payload(grade, questions, answers), post=post,
+             pause=lambda seconds: None, diagnostics=diagnostics)
+    assert len(calls) == 2
+    assert diagnostics["retries"] == 1
+
+
 # Invalid model output fails clearly and is never retried or repaired.
 @pytest.mark.parametrize("text", [
     "{",
@@ -314,7 +363,7 @@ def test_http_401(openai_env):
 
 
 # HTTP 400 names the rejected request parameter, never the body or key.
-@pytest.mark.parametrize("param", ["temperature", "max_output_tokens"])
+@pytest.mark.parametrize("param", ["temperature", "max_output_tokens", "reasoning"])
 def test_http_400_names_parameter(openai_env, param):
     grade, questions, answers = graded_sample()
     error = {"error": {"param": param, "message": f"Rejected {param}. {SECRET}"}}

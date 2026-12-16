@@ -94,3 +94,55 @@ def test_rate_limit(notion):
     send.side_effect = [limited, response(), response(), response(dict(results=[], has_more=False))]
     assert "absent" in api.check_notion()
     api.sleep.assert_called_once_with(5)
+
+
+def test_live_student_success(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_call(payload, post=None, pause=None, diagnostics=None):
+        calls.append(payload)
+        diagnostics.update(model="gpt-test", retries=0,
+                           usage={"input_tokens": 10, "output_tokens": 20, "total_tokens": 30})
+        return (api.EXAMPLES / "llm_response.json").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(api, "call_llm", fake_call)
+    monkeypatch.setattr(api.requests, "request",
+                        Mock(side_effect=AssertionError("Notion was called")))
+    report, run_dir, diagnostics = api.run_live_student("S001", folder=tmp_path)
+    assert len(calls) == 1
+    assert calls[0]["student_id"] == "S001"
+    assert report["students"][0]["student_id"] == "S001"
+    assert len(report["students"][0]["exercises"]) == 2
+    assert (run_dir / "payload.json").is_file()
+    assert (run_dir / "prompt.txt").is_file()
+    assert (run_dir / "raw_reply.txt").is_file()
+    assert (run_dir / "report.json").is_file()
+    assert diagnostics["retries"] == 0
+    assert "No Notion page created." in api.live_summary(
+        report, run_dir, diagnostics, "S001")
+
+
+def test_live_student_validation_failure_saves_evidence(monkeypatch, tmp_path):
+    raw = '{"student_id": "S001", "exercises": []}'
+
+    def fake_call(payload, post=None, pause=None, diagnostics=None):
+        diagnostics.update(model="gpt-test", retries=0, usage=None)
+        return raw
+
+    monkeypatch.setattr(api, "call_llm", fake_call)
+    with pytest.raises(api.LLMError, match="Live reply rejected"):
+        api.run_live_student("S001", folder=tmp_path)
+    run_dir, = tmp_path.iterdir()
+    assert (run_dir / "raw_reply.txt").read_text(encoding="utf-8") == raw
+    assert "Missing exercise" in (run_dir / "error.txt").read_text(encoding="utf-8")
+    assert "validation_failed" in (run_dir / "run.json").read_text(encoding="utf-8")
+
+
+def test_live_student_unknown_makes_no_call(monkeypatch, tmp_path):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("LLM was called")
+
+    monkeypatch.setattr(api, "call_llm", forbidden)
+    with pytest.raises(ValueError, match="Unknown student ID"):
+        api.run_live_student("S999", folder=tmp_path)
+    assert list(tmp_path.iterdir()) == []
