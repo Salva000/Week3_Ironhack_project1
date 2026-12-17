@@ -92,12 +92,43 @@ def test_uncertain_delivery(notion):
 
 # Respect a server-requested pause before trying again.
 def test_rate_limit(notion):
-    _, _, send = notion
+    parent, child, send = notion
     limited = response(status=429)
     limited.headers["Retry-After"] = "5"
     send.side_effect = [limited, response(), response(), response(dict(results=[], has_more=False))]
     assert "absent" in api.check_notion()
     api.sleep.assert_called_once_with(5)
+
+
+# Notion status codes map to stable delivery error codes.
+@pytest.mark.parametrize("status,code", [
+    (401, api.NOTION_AUTH_FAILED),
+    (403, api.NOTION_AUTH_FAILED),
+    (404, api.NOTION_PARENT_NOT_FOUND),
+])
+def test_notion_status_error_codes(monkeypatch, status, code):
+    monkeypatch.setattr(api, "sleep", Mock())
+    send = Mock(return_value=response(status=status))
+    monkeypatch.setattr(api.requests, "request", send)
+    with pytest.raises(api.NotionError) as caught:
+        api.request({}, "GET", "blocks/parent/children",
+                    not_found_code=api.NOTION_PARENT_NOT_FOUND)
+    assert caught.value.code == code
+    assert send.call_count == 1
+
+
+# Exhausted rate limits report the rate-limit code after Retry-After sleeps.
+def test_notion_rate_limit_exhausted(monkeypatch):
+    monkeypatch.setattr(api, "sleep", Mock())
+    limited = response(status=429)
+    limited.headers["Retry-After"] = "5"
+    send = Mock(return_value=limited)
+    monkeypatch.setattr(api.requests, "request", send)
+    with pytest.raises(api.NotionError) as caught:
+        api.request({}, "GET", "blocks/parent/children")
+    assert caught.value.code == api.NOTION_RATE_LIMITED
+    assert send.call_count == 3
+    assert [call.args[0] for call in api.sleep.call_args_list] == [5, 5]
 
 
 def test_live_student_success(monkeypatch, tmp_path):
@@ -248,4 +279,37 @@ def test_main_input_and_delivery_exit_codes(monkeypatch, capsys):
     assert api.main() == api.EXIT_DELIVERY
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == "Notion returned HTTP 403.\n"
+    assert captured.err == "Error [NOTION_REQUEST_FAILED]: Notion returned HTTP 403.\n"
+
+
+# The new full-class publish flag prints the required success format.
+def test_main_full_class_publish_output(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["integration.py", "--full-class", "--publish"])
+    seen = {}
+
+    def fake_run_full_class(**kwargs):
+        seen.update(kwargs)
+        return None, None, {
+            "run_id": "QUIZ001-1234567890abcdef-abcdef1234567890-"
+                      "20261217T120000000000Z-deadbeef",
+            "status": "delivered",
+            "page_id": "page-placeholder",
+            "blocks": 972,
+        }
+
+    monkeypatch.setattr(api, "run_full_class", fake_run_full_class)
+    assert api.main() == api.EXIT_OK
+    assert seen == {"publish": True, "evidence": None}
+    assert capsys.readouterr().out == (
+        "Published: page-placeholder | blocks: 972 | "
+        "run: QUIZ001-12345678-abcdef12-deadbeef\n")
+
+
+# Publishing with evidence is rejected so publish always generates fresh output.
+def test_main_rejects_evidence_with_publish(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "integration.py", "--full-class", "--publish", "--evidence", "some-folder"])
+    with pytest.raises(SystemExit) as caught:
+        api.main()
+    assert caught.value.code == 2
+    assert "--evidence cannot be combined with --publish" in capsys.readouterr().err

@@ -333,6 +333,43 @@ def test_diagnostics_count_retries(openai_env):
     assert diagnostics["retries"] == 1
 
 
+def test_activity_pauses_for_retry_warning_and_resumes(openai_env):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(FakeResponse(429), response_with(valid_reply()))
+    events = []
+
+    class Activity:
+        def pause(self):
+            events.append("pause")
+
+        def resume(self):
+            events.append("resume")
+
+    call_llm(build_llm_payload(grade, questions, answers), post=post,
+             pause=lambda seconds: None, activity=Activity())
+    assert len(calls) == 2
+    assert events == ["pause", "resume", "pause", "resume", "pause"]
+
+
+def test_activity_pauses_before_failure(openai_env):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(FakeResponse(400, {"error": {"message": "bad request"}}))
+    events = []
+
+    class Activity:
+        def pause(self):
+            events.append("pause")
+
+        def resume(self):
+            events.append("resume")
+
+    with pytest.raises(LLMError):
+        call_llm(build_llm_payload(grade, questions, answers), post=post,
+                 activity=Activity())
+    assert len(calls) == 1
+    assert events == ["pause", "resume", "pause"]
+
+
 # Invalid model output fails clearly and is never retried or repaired.
 @pytest.mark.parametrize("text", [
     "{",

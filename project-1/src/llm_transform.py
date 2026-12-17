@@ -285,7 +285,25 @@ def reply_text(data):
 
 
 # Send one prompt with bounded retries and return the raw reply text unchanged.
-def call_llm(payload, post=None, pause=None, diagnostics=None):
+def call_llm(payload, post=None, pause=None, diagnostics=None, activity=None):
+    def resume_activity():
+        if activity is not None:
+            activity.resume()
+
+    def pause_activity():
+        if activity is not None:
+            activity.pause()
+
+    def warning(message):
+        pause_activity()
+        print_warning(message)
+
+    def abort(code, message, exit_code=EXIT_LLM):
+        pause_activity()
+        fail(code, message, exit_code)
+
+    if activity is not None:
+        activity.pause()
     key, model, limit, use_temperature = settings()
     effort = reasoning_effort()
     prompt = build_prompt(payload)
@@ -306,6 +324,7 @@ def call_llm(payload, post=None, pause=None, diagnostics=None):
     if diagnostics is not None:
         diagnostics.update(model=model, retries=0, usage=None)
     for attempt in range(ATTEMPTS):
+        resume_activity()
         if diagnostics is not None:
             diagnostics["retries"] = attempt
         try:
@@ -313,30 +332,31 @@ def call_llm(payload, post=None, pause=None, diagnostics=None):
         except requests.Timeout:
             if attempt < ATTEMPTS - 1:
                 delay = 2 ** attempt
-                print_warning(
+                warning(
                     f"Could not reach OpenAI (timeout). Retrying in {delay}s "
                     f"(attempt {attempt + 1} of {ATTEMPTS}).")
                 wait(delay)
                 continue
-            fail(ERROR_UNREACHABLE,
-                 f"Could not reach OpenAI after {ATTEMPTS} attempts. "
-                 "Check your internet connection and run again.")
+            abort(ERROR_UNREACHABLE,
+                  f"Could not reach OpenAI after {ATTEMPTS} attempts. "
+                  "Check your internet connection and run again.")
         except requests.RequestException:
-            fail(ERROR_UNREACHABLE,
-                 "Could not reach OpenAI. Check your internet connection and run again.")
+            abort(ERROR_UNREACHABLE,
+                  "Could not reach OpenAI. Check your internet connection and run again.")
         else:
             status = getattr(reply, "status_code", None)
             if not isinstance(status, int):
-                fail(ERROR_OUTPUT_INVALID,
-                     "The model reply failed validation: invalid OpenAI response.")
+                abort(ERROR_OUTPUT_INVALID,
+                      "The model reply failed validation: invalid OpenAI response.")
             if 200 <= status < 300:
                 try:
                     data = reply.json()
                 except ValueError:
-                    fail(ERROR_OUTPUT_INVALID,
-                         "The model reply failed validation: invalid OpenAI response.")
+                    abort(ERROR_OUTPUT_INVALID,
+                          "The model reply failed validation: invalid OpenAI response.")
                 if diagnostics is not None and isinstance(data, dict):
                     diagnostics["usage"] = data.get("usage")
+                pause_activity()
                 return reply_text(data)
             details = api_error(reply, key)
             wait_seconds = retry_after(reply) if status == 429 else None
@@ -353,57 +373,57 @@ def call_llm(payload, post=None, pause=None, diagnostics=None):
                 if quota_code not in QUOTA_ERRORS:
                     quota_code = details.get("type")
                 if quota_code in QUOTA_ERRORS:
-                    fail(ERROR_QUOTA_EXHAUSTED,
-                         f"OpenAI reports no remaining quota ({quota_code}). "
-                         "Retrying won't help. Check billing and credits, then run again.")
+                    abort(ERROR_QUOTA_EXHAUSTED,
+                          f"OpenAI reports no remaining quota ({quota_code}). "
+                          "Retrying won't help. Check billing and credits, then run again.")
                 if attempt < ATTEMPTS - 1:
                     if wait_seconds is not None and wait_seconds > MAX_RETRY_WAIT:
-                        fail(ERROR_RATE_LIMITED,
-                             f"OpenAI asked to wait {wait_seconds} seconds (HTTP 429), "
-                             f"above the {MAX_RETRY_WAIT}-second limit. "
-                             "Wait a few minutes and run again.")
+                        abort(ERROR_RATE_LIMITED,
+                              f"OpenAI asked to wait {wait_seconds} seconds (HTTP 429), "
+                              f"above the {MAX_RETRY_WAIT}-second limit. "
+                              "Wait a few minutes and run again.")
                     delay = wait_seconds if wait_seconds is not None else 2 ** attempt
-                    print_warning(
+                    warning(
                         f"Rate limit hit (HTTP 429). Retrying in {delay}s "
                         f"(attempt {attempt + 1} of {ATTEMPTS}).")
                     wait(delay)
                     continue
-                fail(ERROR_RATE_LIMITED,
-                     f"Still rate limited after {ATTEMPTS} attempts. "
-                     "Wait a few minutes and run again.")
+                abort(ERROR_RATE_LIMITED,
+                      f"Still rate limited after {ATTEMPTS} attempts. "
+                      "Wait a few minutes and run again.")
             if status == 400:
                 param = rejected_parameter(reply)
                 if param == "temperature":
-                    fail(ERROR_REQUEST_REJECTED,
-                         "OpenAI rejected the parameter 'temperature' (HTTP 400). "
-                         "The model may not support it. Set OPENAI_USE_TEMPERATURE=false "
-                         "in .env and run again.")
+                    abort(ERROR_REQUEST_REJECTED,
+                          "OpenAI rejected the parameter 'temperature' (HTTP 400). "
+                          "The model may not support it. Set OPENAI_USE_TEMPERATURE=false "
+                          "in .env and run again.")
                 if param:
-                    fail(ERROR_REQUEST_REJECTED,
-                         f"OpenAI rejected the parameter '{param}' (HTTP 400). "
-                         "Check the request settings in .env and run again.")
-                fail(ERROR_REQUEST_REJECTED,
-                     "OpenAI rejected the request (HTTP 400). "
-                     "Check the request settings in .env and run again.")
+                    abort(ERROR_REQUEST_REJECTED,
+                          f"OpenAI rejected the parameter '{param}' (HTTP 400). "
+                          "Check the request settings in .env and run again.")
+                abort(ERROR_REQUEST_REJECTED,
+                      "OpenAI rejected the request (HTTP 400). "
+                      "Check the request settings in .env and run again.")
             if 500 <= status < 600:
                 if attempt < ATTEMPTS - 1:
                     delay = 2 ** attempt
-                    print_warning(
+                    warning(
                         f"OpenAI server error (HTTP {status}). Retrying in {delay}s "
                         f"(attempt {attempt + 1} of {ATTEMPTS}).")
                     wait(delay)
                     continue
-                fail(ERROR_SERVER_ERROR,
-                     f"OpenAI is unavailable after {ATTEMPTS} attempts. "
-                     "Nothing was sent to Notion.")
+                abort(ERROR_SERVER_ERROR,
+                      f"OpenAI is unavailable after {ATTEMPTS} attempts. "
+                      "Nothing was sent to Notion.")
             if status == 401:
-                fail(ERROR_AUTH_FAILED,
-                     "OpenAI rejected the API key (HTTP 401). Check OPENAI_API_KEY in .env.")
+                abort(ERROR_AUTH_FAILED,
+                      "OpenAI rejected the API key (HTTP 401). Check OPENAI_API_KEY in .env.")
             if status == 404:
-                fail(ERROR_MODEL_NOT_FOUND,
-                     f"Model '{model}' was not found (HTTP 404). Check OPENAI_MODEL in .env.")
-            fail(ERROR_REQUEST_FAILED,
-                 f"OpenAI returned HTTP {status}. See the saved evidence for details.")
+                abort(ERROR_MODEL_NOT_FOUND,
+                      f"Model '{model}' was not found (HTTP 404). Check OPENAI_MODEL in .env.")
+            abort(ERROR_REQUEST_FAILED,
+                  f"OpenAI returned HTTP {status}. See the saved evidence for details.")
 
 
 # Build, call and validate one student's learning support before returning it.
