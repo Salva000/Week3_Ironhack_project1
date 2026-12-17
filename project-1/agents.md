@@ -1,7 +1,7 @@
 # agents.md – Project 1: Quiz Results to Teacher Report
 
 ## 1. Project purpose
-Teachers lack a quick way to see which skills each student is missing after a quiz. This integration reads synthetic maths quiz results from CSV files, grades them in Python, asks an LLM to write an explanation and two distinct practice questions, with teacher-only worked solutions, for each incorrect or skipped answer, validates everything, and creates a teacher-review report page in Notion.
+Teachers lack a quick way to see which skills each student is missing after a quiz. This integration reads synthetic maths quiz results from CSV files, grades them in Python, asks an LLM to write an explanation, a topic refresher and two distinct practice questions, with teacher-only worked solutions, for each incorrect or skipped answer, validates everything, and creates a teacher-review report page in Notion.
 
 You are helping implement this one integration. Read `contracts.md` before writing any code.
 
@@ -10,11 +10,11 @@ You are helping implement this one integration. Read `contracts.md` before writi
 - Destination: Notion API, one teacher-only child page per run under the page in `NOTION_PARENT_PAGE_ID`. `--full-class` without `--publish` creates no Notion page.
 - One LLM call per student, only if the student has at least one incorrect or skipped answer.
 - Python does ALL grading, scoring, validation, routing and duplicate checks.
-- The LLM ONLY writes feedback text and exercise text.
+- The LLM ONLY writes feedback text, topic refreshers and exercise text.
 
 ## 3. System contracts (summary; full rules in `contracts.md`)
 - **Input:** each row needs `submission_id`, `student_id`, `question_id`, `selected_option` (A–D). Invalid rows are rejected, logged with a reason, and never counted as wrong answers. Missing columns or an empty file reject the whole file.
-- **LLM:** receives only `student_id` and that student's eligible incorrect and skipped questions. Returns JSON only: `student_id` and a list of `exercises` (`question_id`, `answer_type`, `skill`, `difficulty`, `explanation`, `practice_questions`). Each exercise has exactly two distinct `practice_questions`, each with `question` and a `teacher_solution` for teachers only. The LLM must not invent or change identifiers, grades, points, skills or difficulties.
+- **LLM:** receives only `student_id` and that student's eligible incorrect and skipped questions. Returns JSON only: `student_id` and a list of `exercises` (`question_id`, `answer_type`, `skill`, `difficulty`, `explanation`, `topic_explanation`, `practice_questions`). The first exercise for each skill has a simple topic refresher with a plausible textbook/chapter/page reference, real-life example and open reflection question; later exercises for that skill use `""`. If the LLM repeats non-empty refresher text on a later exercise for the same skill, Python normalizes it to `""` and the report still displays only the first refresher per skill. Each exercise has exactly two distinct `practice_questions`, each with `question` and a `teacher_solution` for teachers only. The LLM must not invent or change identifiers, grades, points, skills or difficulties (the illustrative citation is the only permitted generated reference).
 - **Output:** only validated results go to Notion. Every exercise must match one of the student's eligible incorrect or skipped questions. Python attaches `submission_id` and `question_id` to each validated report exercise.
 - If `contracts.md` and this file disagree, stop and ask. Do not choose silently.
 
@@ -67,7 +67,7 @@ Run from the project-1 folder:
 - No MCP.
 - No RAG, vector stores or document retrieval.
 - No multi-tenant features, login or user accounts.
-- No dashboards or web UI.
+- No separate dashboards or web UI beyond the teacher-only Notion report layout.
 - No extra systems beyond the CSV source and the Notion destination.
 - No grading or scoring by the LLM.
 - No use of real student data.
@@ -85,6 +85,6 @@ Run from the project-1 folder:
   - Build one page: class summary, per-student material, clearly separated teacher-only worked solutions, final review note. Keep the title `Quiz Report – QUIZ001`; put the full run ID in the body.
   - Every invocation always generates fresh LLM output for every eligible student, validates it, saves a new evidence folder, and creates a new Notion page. Do not reuse older evidence or skip repeated identical inputs. `--evidence` is allowed only for offline dry runs, not `--publish`.
   - Give every invocation a unique run ID containing both input SHA-256 hashes plus a UTC timestamp and random token. Check/claim SQLite delivery state `(parent page ID, run ID)` before LLM work and record `pending_delivery` before the create request. Each successful invocation records its own delivered attempt and prints `Published: <page ID> | blocks: <N> | run: <short id>` to stdout.
-  - Send at most 100 blocks per request, pause 0.4s between write batches, split rich text over 2000 characters at word boundaries, and keep blocks top-level. Print `Publishing batch X/Y (N blocks)...` to stderr.
-  - Verify parent, block count and first/last block content after publishing. On append failure retain the partial page, record the failed batch and never create a second page within that invocation. On timeout/uncertain create, reconcile the current unique run ID against Notion before any retry; never blindly retry page creation.
+  - Send at most 100 total blocks per request, including nested layout children, pause 0.4s between write batches and split rich text over 2000 characters at word boundaries. The teacher dashboard may use Notion tables, columns, callouts and uploaded chart images. Print `Publishing batch X/Y (N blocks)...` to stderr.
+  - Verify parent, block count, nested layout content and first/last block content after publishing. On append failure retain the partial page, record the failed batch and never create a second page within that invocation. On timeout/uncertain create, reconcile the current unique run ID against Notion before any retry; never blindly retry page creation.
   - Keep `NOTION_API_KEY`, API keys and tokens out of output, logs and git. Tests must mock Notion/LLM and must not sleep or call live services.

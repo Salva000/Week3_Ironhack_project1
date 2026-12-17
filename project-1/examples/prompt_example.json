@@ -31,6 +31,21 @@
           "D": "4^12"
         },
         "correct_option": "A"
+      },
+      {
+        "question_id": "Q14",
+        "answer_type": "incorrect",
+        "skill": "exponent_rules",
+        "difficulty": "easy",
+        "question_text": "Simplify: (x^2)^3",
+        "selected_option": "B",
+        "options": {
+          "A": "x^6",
+          "B": "x^5",
+          "C": "x^8",
+          "D": "x^9"
+        },
+        "correct_option": "A"
       }
     ]
   },
@@ -43,6 +58,7 @@
         "skill": "quadratic_equations",
         "difficulty": "medium",
         "explanation": "Factor x^2 - 7x + 12 as (x - 3)(x - 4) = 0. Set each factor equal to zero to get x = 3 or x = 4 (option A).",
+        "topic_explanation": "Quadratic equations contain an x^2 term, and factoring rewrites the expression as a product of two simpler factors. Think of opening a locked box with two latches: the product is zero when either factor is zero. For x^2 - 7x + 12 = 0, factor to get (x - 3)(x - 4) = 0, then set each factor to zero (see Algebra 1, Chapter 8, pages 112-114). Real-life example: A rectangular garden with area 12 and a length one unit longer than its width gives the equation w(w + 1) = 12. Reflection question: Why does setting each factor equal to zero reveal every solution?",
         "practice_questions": [
           {
             "question": "Find the positive solution of x^2 - 3x - 10 = 0.",
@@ -60,6 +76,7 @@
         "skill": "exponent_rules",
         "difficulty": "easy",
         "explanation": "When multiplying powers with the same base, add the exponents: 2^3 * 2^4 = 2^(3 + 4) = 2^7 (option A). Option B multiplies the exponents instead, which is incorrect.",
+        "topic_explanation": "An exponent tells you how many times to multiply a base by itself, so 2^3 means 2 * 2 * 2. When multiplying powers with the same base, keep the base and add the exponents because you are joining two groups of identical factors, like stacking two groups of boxes. Here 2^3 * 2^4 gives seven 2s multiplied together, which is 2^7 (see Algebra 1, Chapter 5, pages 71-73). Real-life example: If a savings pattern doubles each week, two periods of 3 and 4 weeks combine into 7 doubling steps. Reflection question: What do you think happens to the exponents when you divide powers with the same base?",
         "practice_questions": [
           {
             "question": "Simplify: 5^2 * 5^3.",
@@ -68,6 +85,24 @@
           {
             "question": "Simplify: x^4 / x^2 for x != 0.",
             "teacher_solution": "Subtract the exponents: x^(4 - 2) = x^2."
+          }
+        ]
+      },
+      {
+        "question_id": "Q14",
+        "answer_type": "incorrect",
+        "skill": "exponent_rules",
+        "difficulty": "easy",
+        "explanation": "Raise each factor to the outside power: (x^2)^3 = x^(2 * 3) = x^6 (option A). Option B adds the exponents instead of multiplying them.",
+        "topic_explanation": "",
+        "practice_questions": [
+          {
+            "question": "Simplify: (x^3)^2.",
+            "teacher_solution": "Multiply the exponents: x^(3 * 2) = x^6."
+          },
+          {
+            "question": "Simplify: (y^4)^3.",
+            "teacher_solution": "Multiply the exponents: y^(4 * 3) = y^12."
           }
         ]
       }

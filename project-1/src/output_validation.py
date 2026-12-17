@@ -23,9 +23,22 @@ def normalized(text):
     return " ".join(text.casefold().split())
 
 
+# Require a topic refresher on the first exercise and ignore later repeats.
+def validate_topic_explanation(item, seen_skills):
+    topic = item["topic_explanation"]
+    if not isinstance(topic, str):
+        raise ValueError("Expected topic explanation text")
+    if item["skill"] in seen_skills:
+        item["topic_explanation"] = ""
+        return
+    normalized(topic)
+    seen_skills.add(item["skill"])
+
+
 # Require a worked explanation and two different practice problems with solutions.
-def validate_practice(item, original):
+def validate_practice(item, original, seen_skills):
     normalized(item["explanation"])
+    validate_topic_explanation(item, seen_skills)
     pair = item["practice_questions"]
     if not isinstance(pair, list) or len(pair) != 2:
         raise ValueError("Expected exactly two practice questions")
@@ -50,9 +63,10 @@ def validate_llm_response(raw, student, questions):
     expected.update(dict.fromkeys(student["missing_question_ids"], "missing"))
     if not isinstance(reply["exercises"], list):
         raise ValueError("Expected an exercise list")
+    seen_skills = set()
     for item in reply["exercises"]:
         fields(item, ("question_id", "answer_type", "skill", "difficulty",
-                      "explanation", "practice_questions"), "exercise")
+                      "explanation", "topic_explanation", "practice_questions"), "exercise")
         qid = item["question_id"]
         if not isinstance(qid, str) or qid not in expected:
             raise ValueError("Duplicate or unexpected question ID")
@@ -62,7 +76,7 @@ def validate_llm_response(raw, student, questions):
         for field in ("skill", "difficulty"):
             if item[field] != question[field]:
                 raise ValueError(f"Incorrect {field} for {qid}")
-        validate_practice(item, question["question_text"])
+        validate_practice(item, question["question_text"], seen_skills)
     if expected:
         raise ValueError("Missing exercise for " + ", ".join(sorted(expected)))
     return reply["exercises"]

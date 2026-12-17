@@ -28,12 +28,12 @@ python src/integration.py --sample
 Expected output
 
 ```text
-Sample validated: S001, 1/4 points, 2 exercises, 24 blocks. Offline only.
+Sample validated: S001, 1/4 points, 2 exercises, 26 blocks. Offline only.
 ```
 
 The demo converts [valid input](examples/input_valid.json) to temporary CSVs, grades them, validates the [saved LLM response](examples/llm_response.json) and compares the generated report with the [expected output](examples/output_record.json). The [invalid input](examples/input_invalid.json) illustrates five rejected rows for comparison.
 
-S001 earns one point for Q01, skips Q02 and answers Q04 incorrectly. Each skipped or incorrect question receives a worked explanation and two distinct practice questions of the same skill and difficulty. The four worked solutions appear in a separate teacher section.
+S001 earns one point for Q01, skips Q02 and answers Q04 incorrectly. Each skipped or incorrect question receives a worked explanation and two distinct practice questions of the same skill and difficulty. The first eligible question for each skill also gets a simple topic refresher with an analogy, a plausible textbook/chapter/page reference, a real-life example and an open reflection question; later questions for the same skill omit the refresher. If the LLM repeats refresher text on a later exercise for the same skill, validation normalizes it to `""` and the report still shows only the first refresher per skill. The four worked solutions appear in a separate teacher section.
 
 ### Run the tests
 
@@ -138,12 +138,14 @@ Both commands read `data/quiz_questions.csv` and `data/student_responses.csv`. T
 
 In an interactive terminal, both full-class commands show LLM progress on stderr while each student is processed: `[ 3/20] S003 | LLM generating feedback... 12.4s`, replaced by `[ 3/20] S003 | validated (12.4s)` on success, followed by `LLM generation complete: 20/20 validated. Preparing report...`. The spinner pauses for retry warnings and is disabled when stderr is redirected or `TERM=dumb`, so stdout and captured logs stay clean.
 
-The page title stays `Quiz Report – QUIZ001`. Each invocation gets a unique run ID: `QUIZ001-<sha256 of quiz_questions.csv>-<sha256 of student_responses.csv>-<UTC timestamp>-<random token>`. The full run ID is the first body block. Content order is: class summary with students, questions, max points, rejected rows, skill percentages, students needing support and perfect-score students; one section per student with score, skills, traceability and student material; one clearly separated teacher-only worked-solutions section grouped per student; and a final review note. Every exercise includes student ID, question ID and submission ID (or `null` for a skip).
+The published teacher page is laid out as a dashboard: a three-column KPI row, native skill and score tables, per-student skill progress bars, colored support and review callouts, and a separate teacher-only worked-solutions section. During publishing, three PNG charts are generated with `matplotlib` into `evidence_local/full_<timestamp>/charts/` and uploaded through the Notion File Upload API: class skill mastery, score distribution, and a student-by-skill mastery heatmap. Chart generation and upload are best-effort; if either fails, the page still publishes using the native layout and tables.
+
+The page title stays `Quiz Report – QUIZ001`. Each invocation gets a unique run ID: `QUIZ001-<sha256 of quiz_questions.csv>-<sha256 of student_responses.csv>-<UTC timestamp>-<random token>`. The full run ID is the first body block. Content order is: class summary with students, questions, max points, rejected rows, skill percentages, students needing support and perfect-score students; one section per student with score, skills, traceability and student material; one clearly separated teacher-only worked-solutions section grouped per student; and a final review note. Every exercise includes student ID, question ID and submission ID (or `null` for a skip). Within an exercise, the specific correction is followed by a blue `Topic refresher` callout when present and then by the two numbered practice questions. Topic refreshers and their textbook/page references are LLM-generated illustrations and must be checked by the teacher.
 
 Notion delivery:
-- Blocks are sent in order in batches of at most 100: one `POST pages` for the first batch and `PATCH blocks/<id>/children` for the rest, with a 0.4s pause between writes and bounded request payload size.
-- Text longer than 2000 characters is split at word boundaries into separate paragraph blocks; blocks are top-level only.
-- The page is verified after publishing: parent, block count, and block content including the first and last blocks.
+- Blocks are sent in order in batches of at most 100 total blocks, including nested layout children: one `POST pages` for the first batch and `PATCH blocks/<id>/children` for the rest, with a 0.4s pause between writes and bounded request payload size.
+- Text longer than 2000 characters is split at word boundaries into separate text blocks or rich-text parts. Dashboard layout uses Notion tables, columns, callouts, and uploaded image blocks.
+- The page is verified after publishing: parent, block count, and block content including nested table and column children as well as the first and last blocks.
 - Progress is written to stderr: `Publishing batch 3/10 (100 blocks)...`. Success is written to stdout: `Published: <page id> | blocks: <n> | run: <short id>`.
 - If an append fails midway, the partial page is retained, delivery is marked partial with the failed batch, and no second page is created by that invocation. If creation times out or is uncertain, the invocation reconciles by searching Notion for its unique run ID before any retry; it never blindly re-creates the page. Verification failures are also stopped for manual review.
 
@@ -209,7 +211,7 @@ flowchart TD
 | 1 | Grading accuracy | Grade all 20 students and manually check three against the answer key | 100% match |
 | 2 | Valid data in | Rows that break an input rule are rejected and logged with a reason | 100% of the invalid example rows rejected |
 | 3 | No false "wrong" answers | Rejected rows are excluded from grading | 0 rejected rows counted as wrong |
-| 4 | Exercise coverage | Compare support items with incorrect and skipped questions | One explanation, two practice questions and two teacher solutions per eligible question |
+| 4 | Exercise coverage | Compare support items with incorrect and skipped questions | One explanation, one first-per-skill topic refresher (`""` on repeats), two practice questions and two teacher solutions per eligible question |
 | 5 | LLM stays in its role | Validation of every LLM response: valid JSON, required fields, known `question_id` and `skill` | 0 invalid LLM responses reach Notion |
 | 6 | Perfect-score students | All valid questions answered correctly | 0 LLM calls for them |
 | 7 | Delivery | Run on the full dataset creates a Notion report page | 1 new page created per invocation with class summary and all students |
@@ -267,7 +269,7 @@ Keep the local database private and outside version control. Separate installati
 
 **Out of scope**
 - Agents, MCP and RAG.
-- Dashboards, web UI, login or user accounts.
+- Separate dashboard applications, web UI, login or user accounts.
 - Multi-tenant features.
 - Extra systems or data sources.
 - Open-ended answers or partial credit.

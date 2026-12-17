@@ -74,12 +74,20 @@ def sample_blocks(report):
             f"Missing: {s['answers_missing']} | Rejected: {s['answers_rejected']}")
         for notice in s["notices"]:
             add(f"{notice['question_id']}: {notice['reason']}")
+        seen_topic_skills = set()
         for item in s["exercises"]:
             qid = item["question_id"]
             add(f"{qid} | {item['answer_type']} | {item['difficulty']}", "heading_3")
             add(item["question_text"])
             add("Student answer: " + (item["selected_option"] or "Skipped"))
             add(item["explanation"])
+            skill = item["skill"]
+            if skill not in seen_topic_skills:
+                seen_topic_skills.add(skill)
+                topic = item.get("topic_explanation", "")
+                if isinstance(topic, str) and topic.strip():
+                    label = skill.replace("_", " ").title()
+                    add(f"Topic refresher — {label}: {topic.strip()}")
             for i, practice in enumerate(item["practice_questions"], 1):
                 add(f"{i}. {practice['question']}")
                 solutions.append(f"{sid} / {qid} / {i}. {practice['teacher_solution']}")

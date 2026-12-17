@@ -36,7 +36,8 @@ def test_offline(monkeypatch):
 # Reject malformed or inconsistent generation before attempting any network call.
 @pytest.mark.parametrize("case", ["json", "student", "duplicate", "omitted", "skill",
                                    "difficulty", "answer_type", "question_id", "null",
-                                   "blank", "pair", "repeat", "extra", "missing_field"])
+                                   "blank", "pair", "repeat", "extra", "missing_field",
+                                   "topic_null", "topic_blank", "topic_missing"])
 def test_invalid_reply(sample, monkeypatch, case):
     path = sample / "llm_response.json"
     reply = json.loads(path.read_text(encoding="utf8"))
@@ -50,6 +51,12 @@ def test_invalid_reply(sample, monkeypatch, case):
         reply["exercises"].pop()
     elif case == "null":
         item["explanation"] = None
+    elif case == "topic_null":
+        item["topic_explanation"] = None
+    elif case == "topic_blank":
+        item["topic_explanation"] = " "
+    elif case == "topic_missing":
+        del item["topic_explanation"]
     elif case == "blank":
         pair[0]["teacher_solution"] = " "
     elif case == "pair":

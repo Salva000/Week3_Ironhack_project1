@@ -3,7 +3,7 @@
 ## 0. Systems
 - **Source system:** two synthetic CSV files in `data/`: `student_responses.csv` (student answers) and `quiz_questions.csv` (answer key).
 - **Destination system:** Notion API, creating one child page per run under the "Teacher Reports" page.
-- **LLM:** one direct API call per eligible student for worked explanations, practice questions and teacher-only worked solutions.
+- **LLM:** one direct API call per eligible student for worked explanations, topic refreshers, practice questions and teacher-only worked solutions.
 
 **Division of work:** Python does all grading, scoring, validation and routing. The LLM only writes text.
 
@@ -104,7 +104,9 @@ Count distinct questions so that `questions_total = answers_used + answers_missi
 ### 2.1 Task
 For each valid incorrect answer or ordinary omission, explain how to solve the original question step by step. For an incorrect answer, explain why the selected option fails. For a skipped question, explain the method without guessing why the student skipped it.
 
-Write exactly two distinct new practice questions targeting the original skill at the same difficulty. Provide one worked solution per practice question for teacher review only. Keep practice solutions out of the original explanation and question prompts.
+Treat `skill` as the overarching topic, such as linear equations, systems of equations, quadratic equations, exponent rules or functions and graphs. For the first exercise for each distinct `skill` in the student's exercise list, also write a concise topic refresher in `topic_explanation`. The refresher must use very simple language, break down the key concept, include one everyday analogy, cite a plausible textbook/chapter/page reference such as `(see Algebra 1, Chapter 4, pages 45-47)`, give an easy-to-relate real-life example, and end with one unanswered open reflection question. The textbook reference is illustrative because no course textbook is stored; the teacher must verify it. Later exercises with the same `skill` must set `topic_explanation` to the empty string `""` while keeping their own specific explanation and practice questions.
+
+Write exactly two distinct new practice questions targeting the original skill at the same difficulty. In the report, the topic refresher (when present) appears after the specific explanation and before the two practice questions. Provide one worked solution per practice question for teacher review only. Keep practice solutions out of the original explanation, the topic refresher and the question prompts.
 
 ### 2.2 Context sent
 Python groups all eligible questions into one call per student. Set `answer_type` to `incorrect` with the actual selected option or `missing` with `selected_option: null`. Include the answer-key options so the model can interpret each letter. Never send rejected rows, scores, names or other students' data.
@@ -143,6 +145,7 @@ Python groups all eligible questions into one call per student. Set `answer_type
       "skill": "linear_equations",
       "difficulty": "medium",
       "explanation": "Expand to get 3x - 6 = 2x + 5. Subtract 2x from both sides to get x - 6 = 5, then add 6 to get x = 11.",
+      "topic_explanation": "A linear equation is like a balance scale: whatever you do to one side, you must do to the other to keep it equal. To isolate x, undo operations in reverse order using opposite operations, like unwrapping a parcel one layer at a time. Here, expanding 3(x - 2) gives 3x - 6, then collecting x terms and constants gives x = 11 (see Algebra 1, Chapter 2, pages 34-37). Real-life example: If a taxi charges $3 plus $2 per kilometre, the total fare 2k + 3 = 15 is a linear equation you solve to find the distance. Reflection question: Why is it important to keep both sides of an equation balanced?",
       "practice_questions": [
         {
           "question": "Solve for x: 4(x - 2) = 3x + 1.",
@@ -159,11 +162,12 @@ Python groups all eligible questions into one call per student. Set `answer_type
 ```
 
 ### 2.4 Allowed values
-- Match the requested `student_id`. Return exactly one exercise per requested `question_id`, preserving `answer_type`, `skill` and `difficulty`.
+- Match the requested `student_id`. Return exactly one exercise per requested `question_id`, preserving `answer_type`, `skill` and `difficulty`. Keep the input item order so the refresher appears with the first eligible exercise for that topic.
 - Each exercise requires a non-empty `explanation` and exactly two `practice_questions`. Each requires non-empty `question` and `teacher_solution` strings. Neither prompt may repeat the original or the other prompt.
+- Each exercise requires `topic_explanation`. It must be a non-empty topic refresher on the first exercise for each distinct `skill`, and `""` on every later exercise with the same `skill`. If a later exercise repeats non-empty `topic_explanation` text, Python normalizes that later field to `""` so the refresher still appears only once; null or non-string values remain invalid. The first refresher must use simple language, include an analogy, a plausible textbook/chapter/page reference, a real-life example and an unanswered open reflection question at the end.
 
 ### 2.5 The LLM must NOT invent
-Python alone determines IDs, answer classification, skill, difficulty, grades and points. The LLM must not change these facts or invent a student's response.
+Python alone determines IDs, answer classification, skill, difficulty, grades and points. The LLM must not change these facts or invent a student's response. The only permitted fabricated reference is the illustrative textbook/chapter/page citation inside `topic_explanation`, which remains subject to teacher review.
 
 ### 2.6 When information is missing
 If the model cannot provide a required text, return null for that field for rejection under Section 2.7. A skipped question has no selected option by design.
@@ -171,7 +175,7 @@ If the model cannot provide a required text, return null for that field for reje
 If there are no valid incorrect answers or ordinary omissions, skip the call and return an empty exercise list. Correct and rejected questions receive no exercises. Display "Perfect exam" only when every valid answer-key question has a valid correct response.
 
 ### 2.7 Rejected LLM responses
-Python rejects malformed JSON, missing fields, invalid types, blank or null required text, missing, duplicate or unexpected exercises, altered metadata and invalid practice pairs under Section 2.4. Never send a rejected response to Notion.
+Python rejects malformed JSON, missing fields, invalid types, blank or null required text, missing, duplicate or unexpected exercises, altered metadata, invalid practice pairs and invalid topic refreshers (missing first refresher, null or non-string topic fields) under Section 2.4. A non-empty refresher repeated on a later exercise for the same skill is normalized to `""` rather than rejected. Never send a rejected response to Notion.
 
 ---
 
@@ -197,7 +201,7 @@ Notion API, `POST https://api.notion.com/v1/pages`, creating a child page under 
 | students[].score | integer or null | Points earned from correct valid answers. Return `null` if `max_score` is zero. |
 | students[].max_score | integer | Sum of points for used and missing questions. |
 | students[].notices | list | Each notice contains `type` (`rejected_answer` or `id_mismatch`), `question_id` and `reason`. Use `[]` when none apply. |
-| students[].exercises | list | One Section 2.3 item per valid incorrect or skipped question. Python adds `submission_id`, `question_text` and `selected_option`. For skipped questions, `submission_id` and `selected_option` are null. Use `[]` if none qualify. |
+| students[].exercises | list | One Section 2.3 item per valid incorrect or skipped question, including its validated `topic_explanation` (non-empty only on the first exercise for each skill, otherwise `""`). Python adds `submission_id`, `question_text` and `selected_option`. For skipped questions, `submission_id` and `selected_option` are null. Use `[]` if none qualify. |
 | review_status | string | Always `Pending teacher review`. |
 
 Show each score alongside its maximum. When the maximum is zero, display "Grade unavailable - teacher review required" without a percentage.
@@ -205,10 +209,10 @@ Show each score alongside its maximum. When the maximum is zero, display "Grade 
 For each skill, divide the number of correct answers by the number of used and missing student-question pairs for that skill and multiply by 100. Exclude rejected questions. If no eligible pairs remain, return `null` and display "Unavailable".
 
 ### 3.3 Validation before sending
-- Python checks exercise coverage and content against Sections 1.5 and 2.4. Original question text, submission references and selected options must match the source data.
-- The Notion page is restricted to teachers. Present the original question, the student's answer or "Skipped", the explanation and the two practice questions together.
+- Python checks exercise coverage and content against Sections 1.5 and 2.4, including topic refresher coverage; repeated non-empty refreshers on later exercises for the same skill are normalized to `""` and the report displays only the first refresher per skill. Original question text, submission references and selected options must match the source data.
+- The Notion page is restricted to teachers. Present the original question, the student's answer or "Skipped", the specific explanation, the topic refresher when present, and the two practice questions together, in that order.
 - Show worked practice solutions in a separate teacher-only section keyed by student, original question and practice number. Keep solutions, validation errors, notices and review metadata out of any student-facing copy. Never share the raw report or LLM response with students.
-- The teacher must verify the explanations, mathematical solutions, skill and difficulty before releasing learning material. Nothing is distributed automatically.
+- The teacher must verify the explanations, topic refreshers, mathematical solutions, illustrative source references, skill and difficulty before releasing learning material. Nothing is distributed automatically.
 - No duplicate page for the same quiz run.
 
 ### 3.4 Valid output example
@@ -258,6 +262,7 @@ In this illustration, all three questions assess linear equations. S001 answers 
           "skill": "linear_equations",
           "difficulty": "medium",
           "explanation": "Expand to get 3x - 6 = 2x + 5. Subtract 2x from both sides to get x - 6 = 5, then add 6 to get x = 11.",
+          "topic_explanation": "A linear equation is like a balance scale: whatever you do to one side, you must do to the other to keep it equal. To isolate x, undo operations in reverse order using opposite operations, like unwrapping a parcel one layer at a time. Here, expanding 3(x - 2) gives 3x - 6, then collecting x terms and constants gives x = 11 (see Algebra 1, Chapter 2, pages 34-37). Real-life example: If a taxi charges $3 plus $2 per kilometre, the total fare 2k + 3 = 15 is a linear equation you solve to find the distance. Reflection question: Why is it important to keep both sides of an equation balanced?",
           "practice_questions": [
             {
               "question": "Solve for x: 4(x - 2) = 3x + 1.",
@@ -276,7 +281,7 @@ In this illustration, all three questions assess linear equations. S001 answers 
 ```
 
 ### 3.5 Rejected output example
-Reject an exercise for Q01 if S001 answered it correctly. Also reject an exercise for Q03 if that question was excluded under Section 1.5, or a Q02 practice pair missing either worked solution.
+Reject an exercise for Q01 if S001 answered it correctly. Also reject an exercise for Q03 if that question was excluded under Section 1.5, a Q02 practice pair missing either worked solution, or a null/non-string `topic_explanation` or a missing first refresher for its skill. A repeated non-empty `topic_explanation` on a later exercise for the same skill is normalized to `""`, not rejected.
 
 ### 3.6 Traceability
 Python attaches the source `submission_id` for an incorrect answer. For a skipped question, use `submission_id: null` because no response row exists. Trace it through the quiz, `student_id` and answer-key `question_id`. Keep requests, responses and the Notion page ID in teacher-restricted evidence files.

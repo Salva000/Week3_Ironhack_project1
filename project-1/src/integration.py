@@ -22,7 +22,8 @@ if __package__:
                                 EXIT_OK, LLMError, build_llm_payload, build_prompt, call_llm,
                                 fail)
     from .output_validation import build_report, validate_llm_response
-    from .report_blocks import MAX_BLOCKS, chunk_blocks, report_blocks
+    from .report_blocks import MAX_BLOCKS, chunk_blocks, image_block, report_blocks
+    from .report_charts import build_charts
     from .sample_report import EXAMPLES, sample_blocks, sample_inputs, sample_report
 else:
     from grading import grade_quiz
@@ -31,7 +32,8 @@ else:
                                EXIT_OK, LLMError, build_llm_payload, build_prompt, call_llm,
                                fail)
     from output_validation import build_report, validate_llm_response
-    from report_blocks import MAX_BLOCKS, chunk_blocks, report_blocks
+    from report_blocks import MAX_BLOCKS, chunk_blocks, image_block, report_blocks
+    from report_charts import build_charts
     from sample_report import EXAMPLES, sample_blocks, sample_inputs, sample_report
 
 API = "https://api.notion.com/v1/"
@@ -251,6 +253,45 @@ def request(headers, method, route, **kwargs):
     raise NotionError(failure + " Retry limit reached.", code=code)
 
 
+# Upload one local chart image to Notion and return its file upload ID.
+def upload_image(headers, path, content_type="image/png"):
+    path = Path(path)
+    created = request(headers, "POST", "file_uploads", json={
+        "mode": "single_part", "filename": path.name,
+        "content_type": content_type})
+    upload_id = created.get("id") if isinstance(created, dict) else None
+    if not isinstance(upload_id, str) or not upload_id:
+        raise NotionError("Notion did not return a file upload ID.",
+                          code=NOTION_REQUEST_FAILED)
+    payload = path.read_bytes()
+    sent = request(headers, "POST", f"file_uploads/{upload_id}/send",
+                   files={"file": (path.name, payload, content_type)})
+    if not isinstance(sent, dict) or sent.get("status") != "uploaded":
+        raise NotionError("Notion did not confirm the chart upload.",
+                          code=NOTION_REQUEST_FAILED)
+    return upload_id
+
+
+# Build chart image blocks best-effort so chart problems never block publishing.
+def chart_image_blocks(headers, report, facts, run_dir):
+    try:
+        charts = build_charts(report, facts, Path(run_dir) / "charts")
+    except Exception:
+        print("Warning: Dashboard charts could not be generated; "
+              "continuing without them.", file=sys.stderr)
+        return []
+    blocks = []
+    for chart in charts:
+        try:
+            upload_id = upload_image(headers, chart["path"])
+        except (NotionError, OSError, KeyError, TypeError):
+            print("Warning: A dashboard chart could not be uploaded; "
+                  "continuing without it.", file=sys.stderr)
+            continue
+        blocks.append(image_block(upload_id, chart["caption"]))
+    return blocks
+
+
 # Search every page of child blocks and return all exact title matches.
 def matching_pages(headers, parent, title):
     params = {}
@@ -357,15 +398,24 @@ def all_blocks(headers, child):
         params = {"page_size": 100, "start_cursor": cursor}
 
 
+# Join visible rich text from either expected request or Notion response parts.
+def rich_text_value(parts):
+    if not isinstance(parts, list):
+        return ""
+    return "".join(part.get("plain_text", part.get("text", {}).get("content", ""))
+                   for part in parts if isinstance(part, dict))
+
+
 # Recover one visible text value from a Notion block.
 def block_text(block):
     if not isinstance(block, dict) or not isinstance(block.get("type"), str):
         raise NotionError("Invalid report block. Creation stopped.")
     content = block.get(block["type"])
-    if not isinstance(content, dict) or not isinstance(content.get("rich_text"), list):
-        raise NotionError("Invalid report block content. Creation stopped.")
-    return "".join(part.get("plain_text", "") for part in content["rich_text"]
-                   if isinstance(part, dict))
+    if not isinstance(content, dict):
+        return ""
+    if isinstance(content.get("rich_text"), list):
+        return rich_text_value(content["rich_text"])
+    return ""
 
 
 # Return the existing page for this exact run, if there is exactly one.
@@ -382,18 +432,33 @@ def find_delivered_report(headers, parent, title, run_id):
     return matches[0] if matches else None
 
 
+# Count a block and all nested children so requests stay within Notion limits.
+def block_tree_count(block):
+    if not isinstance(block, dict):
+        return 1
+    kind = block.get("type")
+    content = block.get(kind, {}) if isinstance(kind, str) else {}
+    children = content.get("children", []) if isinstance(content, dict) else []
+    return 1 + sum(block_tree_count(child) for child in children)
+
+
 # Split blocks into ordered batches that stay below Notion request limits.
 def batch_blocks(blocks):
     batches = []
     current = []
+    current_count = 0
     for block in blocks:
+        block_count = block_tree_count(block)
         candidate = current + [block]
         size = len(json.dumps({"children": candidate}, ensure_ascii=False).encode("utf-8"))
-        if current and (len(candidate) > MAX_BLOCKS or size > MAX_PAYLOAD_BYTES):
+        if current and (current_count + block_count > MAX_BLOCKS
+                        or size > MAX_PAYLOAD_BYTES):
             batches.append(current)
             current = [block]
+            current_count = block_count
         else:
             current = candidate
+            current_count += block_count
     if current:
         batches.append(current)
     return batches
@@ -454,6 +519,65 @@ def create_report_page(headers, parent, title, blocks):
     return child
 
 
+# Compare one nested block, fetching its children when the layout has them.
+def verify_block(headers, received, expected):
+    if not isinstance(received, dict) or not isinstance(expected, dict):
+        raise NotionError("Same title but different content. Review in Notion.",
+                          code=NOTION_VERIFY_FAILED)
+    kind = expected.get("type")
+    if received.get("type") != kind:
+        raise NotionError("Same title but different content. Review in Notion.",
+                          code=NOTION_VERIFY_FAILED)
+    exp = expected.get(kind, {})
+    rec = received.get(kind, {})
+    if not isinstance(exp, dict) or not isinstance(rec, dict):
+        raise NotionError("Same title but different content. Review in Notion.",
+                          code=NOTION_VERIFY_FAILED)
+    if kind == "divider":
+        return
+    if kind == "image":
+        if rich_text_value(rec.get("caption")) != rich_text_value(exp.get("caption")):
+            raise NotionError("Same title but different content. Review in Notion.",
+                              code=NOTION_VERIFY_FAILED)
+        return
+    if kind == "table":
+        for field in ("table_width", "has_column_header", "has_row_header"):
+            if rec.get(field) != exp.get(field):
+                raise NotionError("Same title but different content. Review in Notion.",
+                                  code=NOTION_VERIFY_FAILED)
+        expected_children = exp.get("children", [])
+        actual_children = all_blocks(headers, received.get("id")) if expected_children else []
+        verify_children(headers, actual_children, expected_children)
+        return
+    if kind in ("column_list", "column"):
+        expected_children = exp.get("children", [])
+        actual_children = all_blocks(headers, received.get("id")) if expected_children else []
+        verify_children(headers, actual_children, expected_children)
+        return
+    if kind == "table_row":
+        expected_cells = exp.get("cells", [])
+        actual_cells = rec.get("cells", [])
+        if len(actual_cells) != len(expected_cells) or any(
+                rich_text_value(actual) != rich_text_value(wanted)
+                for actual, wanted in zip(actual_cells, expected_cells)):
+            raise NotionError("Same title but different content. Review in Notion.",
+                              code=NOTION_VERIFY_FAILED)
+        return
+    if isinstance(exp.get("rich_text"), list):
+        if rich_text_value(rec.get("rich_text")) != rich_text_value(exp.get("rich_text")):
+            raise NotionError("Same title but different content. Review in Notion.",
+                              code=NOTION_VERIFY_FAILED)
+
+
+# Verify nested table, column and callout content in order.
+def verify_children(headers, actual, expected):
+    if len(actual) != len(expected):
+        raise NotionError("Report length differs. Review in Notion before retrying.",
+                          code=NOTION_VERIFY_FAILED)
+    for received, wanted in zip(actual, expected):
+        verify_block(headers, received, wanted)
+
+
 # Compare the delivered page with the prepared report before reporting success.
 def verify_report(headers, child, parent, blocks):
     page = request(headers, "GET", f"pages/{child}",
@@ -465,11 +589,7 @@ def verify_report(headers, child, parent, blocks):
         raise NotionError("Report length differs. Review in Notion before retrying.",
                           code=NOTION_VERIFY_FAILED)
     for received, expected in zip(actual, blocks):
-        kind = expected["type"]
-        text = expected[kind]["rich_text"][0]["text"]["content"]
-        if received.get("type") != kind or block_text(received) != text:
-            raise NotionError("Same title but different content. Review in Notion.",
-                              code=NOTION_VERIFY_FAILED)
+        verify_block(headers, received, expected)
 
 
 # Look for an already delivered report and report whether it is complete.
@@ -904,7 +1024,8 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
                 fail(ERROR_OUTPUT_INVALID,
                      f"The model reply failed validation: {exc}. No Notion page created.")
         write_json(run_dir / "report.json", report)
-        blocks = report_blocks(report, run_key, report_facts(validation, grades))
+        facts = report_facts(validation, grades)
+        blocks = report_blocks(report, run_key, facts)
         write_json(run_dir / "blocks.json", blocks)
         metadata.update(
             status="validated", blocks=len(blocks),
@@ -917,6 +1038,14 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
 
     if not publish:
         return report, run_dir, metadata
+
+    chart_blocks = chart_image_blocks(headers, report, facts, run_dir)
+    metadata["charts"] = len(chart_blocks)
+    if chart_blocks:
+        blocks = report_blocks(report, run_key, facts, chart_blocks=chart_blocks)
+        write_json(run_dir / "blocks.json", blocks)
+        metadata["blocks"] = len(blocks)
+    write_json(run_dir / "run.json", metadata)
 
     if input_digests() != digests:
         error = "Input files changed during the run. No Notion page created."

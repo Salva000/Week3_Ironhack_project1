@@ -8,17 +8,40 @@ import requests
 from src import integration as api
 
 
+# Keep upload tests fast while chart rendering itself is covered separately.
+@pytest.fixture(autouse=True)
+def fake_charts(monkeypatch):
+    def build(report, facts, folder):
+        folder = api.Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        charts = []
+        for name in ("skill.png", "scores.png", "heatmap.png"):
+            path = folder / name
+            path.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            charts.append({"path": path, "filename": name, "caption": name})
+        return charts
+
+    monkeypatch.setattr(api, "build_charts", build)
+
+
 # Build a valid raw reply for every item in one generated payload.
 def valid_reply(payload):
     exercises = []
+    seen_skills = set()
     for item in payload["items"]:
         question_id = item["question_id"]
+        skill = item["skill"]
+        topic_explanation = "" if skill in seen_skills else (
+            f"Topic refresher for {skill} (see Algebra 1, Chapter 4, pages 45-47). "
+            "Real-life example: A daily budget. Reflection question: What changes first?")
+        seen_skills.add(skill)
         exercises.append({
             "question_id": question_id,
             "answer_type": item["answer_type"],
-            "skill": item["skill"],
+            "skill": skill,
             "difficulty": item["difficulty"],
             "explanation": f"Explanation for {question_id}.",
+            "topic_explanation": topic_explanation,
             "practice_questions": [
                 {"question": f"Practice one for {question_id}.",
                  "teacher_solution": "Worked solution one."},
@@ -46,18 +69,60 @@ def fake_llm(calls):
 class FakeNotion:
     def __init__(self):
         self.pages = {}
+        self.uploads = {}
+        self.children = {}
+        self.block_ids = {}
         self.calls = []
         self.fail_append = False
+        self.fail_upload = False
         self.archive_failed = False
 
     @staticmethod
-    def response_block(block):
-        kind = block["type"]
+    def actual_rich(parts):
         rich_text = []
-        for part in block[kind]["rich_text"]:
+        for part in parts:
             content = part["text"]["content"]
             rich_text.append({"type": "text", "plain_text": content, "text": part["text"]})
-        return {"object": "block", "type": kind, kind: {"rich_text": rich_text}}
+        return rich_text
+
+    def block_id(self, block):
+        key = id(block)
+        if key not in self.block_ids:
+            self.block_ids[key] = str(uuid4())
+        return self.block_ids[key]
+
+    def response_block(self, block):
+        kind = block["type"]
+        content = block.get(kind, {})
+        block_id = self.block_id(block)
+        children = content.get("children", []) if isinstance(content, dict) else []
+        if children:
+            self.children[block_id] = children
+        result = {"object": "block", "id": block_id, "type": kind,
+                  "has_children": bool(children)}
+        if kind == "divider":
+            result[kind] = {}
+        elif kind == "image":
+            result[kind] = {
+                "type": "file", "file": {"url": "fake://image"},
+                "caption": self.actual_rich(content.get("caption", []))}
+        elif kind == "table":
+            result[kind] = {
+                "table_width": content["table_width"],
+                "has_column_header": content.get("has_column_header", False),
+                "has_row_header": content.get("has_row_header", False)}
+        elif kind == "column_list":
+            result[kind] = {}
+        elif kind == "column":
+            result[kind] = {}
+        elif kind == "table_row":
+            result[kind] = {
+                "cells": [self.actual_rich(cell) for cell in content.get("cells", [])]}
+        else:
+            result[kind] = {"rich_text": self.actual_rich(content.get("rich_text", []))}
+            if isinstance(content, dict) and "color" in content:
+                result[kind]["color"] = content["color"]
+        return result
 
     def request(self, headers, method, route, **kwargs):
         self.calls.append((method, route, kwargs))
@@ -66,22 +131,37 @@ class FakeNotion:
             identifier = route.split("/")[1]
             if identifier in self.pages:
                 blocks = self.pages[identifier]["blocks"]
-                start = int(params.get("start_cursor", 0))
-                size = params.get("page_size", 100)
-                batch = blocks[start:start + size]
-                more = start + len(batch) < len(blocks)
-                return {
-                    "results": [self.response_block(block) for block in batch],
-                    "has_more": more,
-                    "next_cursor": str(start + len(batch)) if more else None,
-                }
-            results = [
-                {"type": "child_page", "id": page_id,
-                 "child_page": {"title": page["title"]}}
-                for page_id, page in self.pages.items()
-                if page["parent"] == identifier
-            ]
-            return {"results": results, "has_more": False}
+            elif identifier in self.children:
+                blocks = self.children[identifier]
+            else:
+                results = [
+                    {"type": "child_page", "id": page_id,
+                     "child_page": {"title": page["title"]}}
+                    for page_id, page in self.pages.items()
+                    if page["parent"] == identifier
+                ]
+                return {"results": results, "has_more": False}
+            start = int(params.get("start_cursor", 0))
+            size = params.get("page_size", 100)
+            batch = blocks[start:start + size]
+            more = start + len(batch) < len(blocks)
+            return {
+                "results": [self.response_block(block) for block in batch],
+                "has_more": more,
+                "next_cursor": str(start + len(batch)) if more else None,
+            }
+        if method == "POST" and route == "file_uploads":
+            if self.fail_upload:
+                raise api.NotionError("Notion returned HTTP 503.")
+            upload_id = str(uuid4())
+            self.uploads[upload_id] = {"status": "pending"}
+            return {"object": "file_upload", "id": upload_id, "status": "pending"}
+        if method == "POST" and route.startswith("file_uploads/") and route.endswith("/send"):
+            if self.fail_upload:
+                raise api.NotionError("Notion returned HTTP 503.")
+            upload_id = route.split("/")[1]
+            self.uploads[upload_id]["status"] = "uploaded"
+            return {"object": "file_upload", "id": upload_id, "status": "uploaded"}
         if method == "POST" and route == "pages":
             data = kwargs["json"]
             page_id = str(uuid4())
@@ -260,6 +340,37 @@ def test_full_class_publish_creates_page(monkeypatch, tmp_path):
     delivered_children = len(creates[0][2]["json"]["children"]) + sum(
         len(call[2]["json"]["children"]) for call in appends)
     assert delivered_children == metadata["blocks"]
+    assert any(block["type"] == "image" for block in page["blocks"])
+    assert len(notion.uploads) == 3
+    assert metadata["charts"] == 3
+
+
+# A chart upload failure degrades gracefully and still delivers the page.
+def test_publish_continues_when_chart_upload_fails(monkeypatch, tmp_path, capsys):
+    calls = []
+    notion = FakeNotion()
+    notion.fail_upload = True
+    parent = str(uuid4())
+    monkeypatch.setattr(api, "call_llm", fake_llm(calls))
+    monkeypatch.setattr(api, "configuration", lambda: ({}, parent))
+    monkeypatch.setattr(api, "request", notion.request)
+    monkeypatch.setattr(api, "sleep", Mock())
+    _, _, metadata = api.run_full_class(folder=tmp_path, publish=True)
+    assert metadata["status"] == "delivered"
+    assert metadata["charts"] == 0
+    page = notion.pages[metadata["page_id"]]
+    assert not any(block["type"] == "image" for block in page["blocks"])
+    assert "could not be uploaded" in capsys.readouterr().err
+
+
+def test_chart_generation_failure_returns_no_blocks(monkeypatch, tmp_path, capsys):
+    def fail(*args, **kwargs):
+        raise RuntimeError("no matplotlib")
+
+    monkeypatch.setattr(api, "build_charts", fail)
+    blocks = api.chart_image_blocks({}, {}, {}, tmp_path)
+    assert blocks == []
+    assert "could not be generated" in capsys.readouterr().err
 
 
 # A failed append leaves the partial page for review and identifies the batch.

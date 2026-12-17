@@ -218,7 +218,7 @@ def response_format():
                         "type": "object",
                         "additionalProperties": False,
                         "required": ["question_id", "answer_type", "skill", "difficulty",
-                                     "explanation", "practice_questions"],
+                                     "explanation", "topic_explanation", "practice_questions"],
                         "properties": {
                             "question_id": {"type": "string"},
                             "answer_type": {"type": "string",
@@ -226,6 +226,7 @@ def response_format():
                             "skill": {"type": "string", "enum": sorted(SKILLS)},
                             "difficulty": {"type": "string", "enum": list(POINTS)},
                             "explanation": {"type": "string"},
+                            "topic_explanation": {"type": "string"},
                             "practice_questions": {
                                 "type": "array",
                                 "items": {
