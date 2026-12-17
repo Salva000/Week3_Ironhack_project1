@@ -1,3 +1,5 @@
+import json
+import sys
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -5,6 +7,8 @@ import pytest
 import requests
 
 from src import integration as api
+
+SECRET = "sk-test-secret-key-must-not-leak"
 
 
 # Use generated test values and intercept all network traffic.
@@ -122,7 +126,7 @@ def test_live_student_success(monkeypatch, tmp_path):
         report, run_dir, diagnostics, "S001")
 
 
-def test_live_student_validation_failure_saves_evidence(monkeypatch, tmp_path):
+def test_live_student_validation_failure_saves_evidence(monkeypatch, tmp_path, capsys):
     raw = '{"student_id": "S001", "exercises": []}'
 
     def fake_call(payload, post=None, pause=None, diagnostics=None):
@@ -130,9 +134,18 @@ def test_live_student_validation_failure_saves_evidence(monkeypatch, tmp_path):
         return raw
 
     monkeypatch.setattr(api, "call_llm", fake_call)
-    with pytest.raises(api.LLMError, match="Live reply rejected"):
+    with pytest.raises(api.LLMError) as caught:
         api.run_live_student("S001", folder=tmp_path)
     run_dir, = tmp_path.iterdir()
+    expected = ("Error [LLM_OUTPUT_INVALID]: The model reply failed validation: "
+                f"Missing exercise for Q02, Q04. The raw reply was saved to "
+                f"{run_dir / 'raw_reply.txt'}.")
+    assert str(caught.value) == expected
+    assert caught.value.code == "LLM_OUTPUT_INVALID"
+    assert caught.value.exit_code == api.EXIT_LLM
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == expected + "\n"
     assert (run_dir / "raw_reply.txt").read_text(encoding="utf-8") == raw
     assert "Missing exercise" in (run_dir / "error.txt").read_text(encoding="utf-8")
     assert "validation_failed" in (run_dir / "run.json").read_text(encoding="utf-8")
@@ -146,3 +159,93 @@ def test_live_student_unknown_makes_no_call(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="Unknown student ID"):
         api.run_live_student("S999", folder=tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_live_student_llm_failure_saves_diagnostics(monkeypatch, tmp_path):
+    error = ("Error [LLM_QUOTA_EXHAUSTED]: OpenAI reports no remaining quota "
+             "(insufficient_quota). Retrying won't help. Check billing and credits, "
+             "then run again.")
+
+    def fake_call(payload, post=None, pause=None, diagnostics=None):
+        diagnostics.update(model="gpt-test", retries=0, usage=None, http_status=429,
+                           error_code="insufficient_quota", error_type="insufficient_quota",
+                           error_message="quota exhausted", retry_after=None)
+        raise api.LLMError(error, code="LLM_QUOTA_EXHAUSTED", exit_code=api.EXIT_LLM)
+
+    monkeypatch.setattr(api, "call_llm", fake_call)
+    with pytest.raises(api.LLMError, match="no remaining quota"):
+        api.run_live_student("S001", folder=tmp_path)
+    run_dir, = tmp_path.iterdir()
+    run = (run_dir / "run.json").read_text(encoding="utf-8")
+    assert '"status": "failed"' in run
+    assert '"error_code": "insufficient_quota"' in run
+    assert error in (run_dir / "error.txt").read_text(encoding="utf-8")
+    assert not (run_dir / "raw_reply.txt").exists()
+
+
+# A failed HTTP request saves only sanitized status and API error details.
+def test_live_student_request_failure_saves_evidence(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-test")
+    reply = Mock(status_code=403, headers={}, json=Mock(return_value={
+        "error": {"message": f"Forbidden. {SECRET}"}}))
+    with pytest.raises(api.LLMError) as caught:
+        api.run_live_student("S001", folder=tmp_path, post=lambda *a, **k: reply)
+    expected = ("Error [LLM_REQUEST_FAILED]: OpenAI returned HTTP 403. "
+                "See the saved evidence for details.")
+    assert str(caught.value) == expected
+    assert caught.value.code == "LLM_REQUEST_FAILED"
+    assert caught.value.exit_code == api.EXIT_LLM
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == expected + "\n"
+    run_dir, = tmp_path.iterdir()
+    run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert run["status"] == "failed"
+    assert run["http_status"] == 403
+    assert run["error_message"] == "Forbidden. [redacted]"
+    assert (run_dir / "error.txt").read_text(encoding="utf-8") == expected
+    assert SECRET not in json.dumps(run)
+    assert SECRET not in captured.err
+    assert not (run_dir / "raw_reply.txt").exists()
+
+
+# CLI success returns zero and prints its normal result to stdout.
+def test_main_sample_returns_ok(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["integration.py", "--sample"])
+    assert api.main() == api.EXIT_OK
+    captured = capsys.readouterr()
+    assert "Sample validated" in captured.out
+    assert captured.err == ""
+
+
+# A reported LLM failure exits 3 and is printed once to stderr.
+def test_main_llm_failure_returns_llm_exit(monkeypatch, capsys):
+    def failed(student_id):
+        api.fail("LLM_SERVER_ERROR",
+                 "OpenAI is unavailable after 3 attempts. Nothing was sent to Notion.",
+                 api.EXIT_LLM)
+
+    monkeypatch.setattr(sys, "argv", ["integration.py", "--live-student", "S001"])
+    monkeypatch.setattr(api, "run_live_student", failed)
+    assert api.main() == api.EXIT_LLM
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "Error [LLM_SERVER_ERROR]: OpenAI is unavailable after 3 attempts. "
+        "Nothing was sent to Notion.\n")
+
+
+# Invalid input and delivery failures keep distinct nonzero exit codes.
+def test_main_input_and_delivery_exit_codes(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["integration.py", "--live-student", "S999"])
+    monkeypatch.setattr(api, "run_live_student", Mock(side_effect=ValueError("Unknown student ID")))
+    assert api.main() == api.EXIT_INPUT
+    assert capsys.readouterr().err == "Unknown student ID\n"
+    monkeypatch.setattr(sys, "argv", ["integration.py"])
+    monkeypatch.setattr(api, "check_notion",
+                        Mock(side_effect=api.NotionError("Notion returned HTTP 403.")))
+    assert api.main() == api.EXIT_DELIVERY
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "Notion returned HTTP 403.\n"

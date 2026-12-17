@@ -8,8 +8,13 @@ import requests
 
 from src.grading import grade_quiz
 from src.input_validation import POINTS, SKILLS
-from src.llm_transform import (API, LLMError, build_llm_payload, build_prompt,
-                               call_llm, generate_student_exercises, response_format)
+from src.llm_transform import (API, ERROR_AUTH_FAILED, ERROR_CONFIGURATION,
+                               ERROR_MODEL_NOT_FOUND, ERROR_OUTPUT_INVALID,
+                               ERROR_QUOTA_EXHAUSTED, ERROR_RATE_LIMITED,
+                               ERROR_REQUEST_FAILED, ERROR_REQUEST_REJECTED,
+                               ERROR_SERVER_ERROR, ERROR_UNREACHABLE, EXIT_LLM, LLMError,
+                               build_llm_payload, build_prompt, call_llm,
+                               generate_student_exercises, response_format)
 from src.output_validation import validate_llm_response
 from src.sample_report import EXAMPLES, sample_inputs
 
@@ -211,6 +216,18 @@ def fake_post(*replies):
     return post, calls
 
 
+# Check the exact user-facing error, its code and stderr-only delivery.
+def assert_llm_error(caught, capsys, code, message):
+    assert str(caught.value) == message
+    assert caught.value.code == code
+    assert caught.value.exit_code == EXIT_LLM
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert lines[-1] == message
+    return lines
+
+
 # The strict schema uses only supported keywords and lists all required fields.
 def test_response_schema_is_strict():
     schema = response_format()["schema"]
@@ -285,8 +302,10 @@ def test_invalid_reasoning_effort_stops_before_network(openai_env, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("network boundary was called")
 
-    with pytest.raises(LLMError, match="OPENAI_REASONING_EFFORT"):
+    with pytest.raises(LLMError, match="OPENAI_REASONING_EFFORT") as caught:
         call_llm(payload, post=forbidden)
+    assert caught.value.code == ERROR_CONFIGURATION
+    assert caught.value.exit_code == EXIT_LLM
 
 
 def test_call_diagnostics(openai_env):
@@ -320,95 +339,299 @@ def test_diagnostics_count_retries(openai_env):
     "```json\n" + valid_reply() + "\n```",
     json.dumps({k: v for k, v in json.loads(valid_reply()).items() if k != "student_id"}),
 ])
-def test_invalid_reply_not_retried(openai_env, text):
+def test_invalid_reply_not_retried(openai_env, text, capsys):
     grade, questions, answers = graded_sample()
     post, calls = fake_post(response_with(text))
-    with pytest.raises(LLMError, match="LLM reply rejected") as caught:
+    with pytest.raises(LLMError, match="^Error \\[LLM_OUTPUT_INVALID\\]:") as caught:
         generate_student_exercises(grade, questions, answers, post=post)
     assert len(calls) == 1
+    message = str(caught.value)
+    assert message.startswith(
+        "Error [LLM_OUTPUT_INVALID]: The model reply failed validation: ")
+    assert_llm_error(caught, capsys, ERROR_OUTPUT_INVALID, message)
     assert SECRET not in str(caught.value)
 
 
 # A reply missing an exercise field is rejected without exposing the key.
-def test_missing_field_rejected(openai_env):
+def test_missing_field_rejected(openai_env, capsys):
     reply = json.loads(valid_reply())
     del reply["exercises"][0]["explanation"]
     grade, questions, answers = graded_sample()
     post, calls = fake_post(response_with(json.dumps(reply)))
-    with pytest.raises(LLMError, match="LLM reply rejected") as caught:
+    with pytest.raises(LLMError) as caught:
         generate_student_exercises(grade, questions, answers, post=post)
     assert len(calls) == 1
+    expected = ("Error [LLM_OUTPUT_INVALID]: The model reply failed validation: "
+                "Missing or unexpected fields in exercise.")
+    assert_llm_error(caught, capsys, ERROR_OUTPUT_INVALID, expected)
     assert SECRET not in str(caught.value)
 
 
 # Timeouts use three attempts and two pauses, then fail clearly.
-def test_timeout_retries(openai_env):
+def test_timeout_retries(openai_env, capsys):
     grade, questions, answers = graded_sample()
     pauses = []
     post, calls = fake_post(requests.Timeout(), requests.Timeout(), requests.Timeout())
-    with pytest.raises(LLMError, match="timed out") as caught:
+    with pytest.raises(LLMError) as caught:
         generate_student_exercises(grade, questions, answers, post=post, pause=pauses.append)
     assert len(calls) == 3 and pauses == [1, 2]
+    expected = ("Error [LLM_UNREACHABLE]: Could not reach OpenAI after 3 attempts. "
+                "Check your internet connection and run again.")
+    lines = assert_llm_error(caught, capsys, ERROR_UNREACHABLE, expected)
+    assert lines == [
+        "Warning: Could not reach OpenAI (timeout). Retrying in 1s (attempt 1 of 3).",
+        "Warning: Could not reach OpenAI (timeout). Retrying in 2s (attempt 2 of 3).",
+        expected,
+    ]
     assert SECRET not in str(caught.value)
 
 
+# A non-timeout connection error stops immediately without retrying.
+def test_connection_error_stops(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(requests.ConnectionError())
+    with pytest.raises(LLMError) as caught:
+        generate_student_exercises(grade, questions, answers, post=post, pause=lambda _: None)
+    assert len(calls) == 1
+    expected = ("Error [LLM_UNREACHABLE]: Could not reach OpenAI. "
+                "Check your internet connection and run again.")
+    assert_llm_error(caught, capsys, ERROR_UNREACHABLE, expected)
+
+
 # HTTP 401 fails immediately with no retry or key leak.
-def test_http_401(openai_env):
+def test_http_401(openai_env, capsys):
     grade, questions, answers = graded_sample()
     post, calls = fake_post(FakeResponse(401, {"error": {"message": SECRET}}))
-    with pytest.raises(LLMError, match="HTTP 401") as caught:
+    with pytest.raises(LLMError) as caught:
         generate_student_exercises(grade, questions, answers, post=post)
     assert len(calls) == 1
+    expected = ("Error [LLM_AUTH_FAILED]: OpenAI rejected the API key (HTTP 401). "
+                "Check OPENAI_API_KEY in .env.")
+    assert_llm_error(caught, capsys, ERROR_AUTH_FAILED, expected)
+    assert SECRET not in str(caught.value)
+
+
+# HTTP 404 names the configured model without contacting Notion.
+def test_http_404_model_not_found(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(FakeResponse(404, {"error": {"message": SECRET}}))
+    with pytest.raises(LLMError) as caught:
+        generate_student_exercises(grade, questions, answers, post=post)
+    assert len(calls) == 1
+    expected = ("Error [LLM_MODEL_NOT_FOUND]: Model 'gpt-test' was not found (HTTP 404). "
+                "Check OPENAI_MODEL in .env.")
+    assert_llm_error(caught, capsys, ERROR_MODEL_NOT_FOUND, expected)
     assert SECRET not in str(caught.value)
 
 
 # HTTP 400 names the rejected request parameter, never the body or key.
-@pytest.mark.parametrize("param", ["temperature", "max_output_tokens", "reasoning"])
-def test_http_400_names_parameter(openai_env, param):
+@pytest.mark.parametrize("param,next_step", [
+    ("temperature",
+     "The model may not support it. Set OPENAI_USE_TEMPERATURE=false in .env and run again."),
+    ("max_output_tokens", "Check the request settings in .env and run again."),
+    ("reasoning", "Check the request settings in .env and run again."),
+])
+def test_http_400_names_parameter(openai_env, param, next_step, capsys):
     grade, questions, answers = graded_sample()
-    error = {"error": {"param": param, "message": f"Rejected {param}. {SECRET}"}}
+    error = {"error": {"param": param, "code": "invalid_request",
+                       "message": f"Rejected {param}. {SECRET}"}}
     post, calls = fake_post(FakeResponse(400, error))
-    with pytest.raises(LLMError, match=f"rejected parameter {param}") as caught:
+    with pytest.raises(LLMError) as caught:
         generate_student_exercises(grade, questions, answers, post=post)
     assert len(calls) == 1
+    expected = (f"Error [LLM_REQUEST_REJECTED]: OpenAI rejected the parameter '{param}' "
+                f"(HTTP 400). {next_step}")
+    assert_llm_error(caught, capsys, ERROR_REQUEST_REJECTED, expected)
     assert SECRET not in str(caught.value)
 
 
-# HTTP 429 waits and then succeeds on the retry.
-def test_http_429_then_success(openai_env):
+# A 400 without a named request parameter gives the generic settings hint.
+def test_http_400_without_parameter(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(FakeResponse(400, {"error": {"message": f"Bad request. {SECRET}"}}))
+    with pytest.raises(LLMError) as caught:
+        generate_student_exercises(grade, questions, answers, post=post)
+    assert len(calls) == 1
+    expected = ("Error [LLM_REQUEST_REJECTED]: OpenAI rejected the request (HTTP 400). "
+                "Check the request settings in .env and run again.")
+    assert_llm_error(caught, capsys, ERROR_REQUEST_REJECTED, expected)
+    assert SECRET not in str(caught.value)
+
+
+# HTTP 429 waits, warns on stderr and then succeeds on the retry.
+def test_http_429_then_success(openai_env, capsys):
     grade, questions, answers = graded_sample()
     pauses = []
     post, calls = fake_post(FakeResponse(429), response_with(valid_reply()))
     result = generate_student_exercises(grade, questions, answers, post=post, pause=pauses.append)
     assert result == json.loads(valid_reply())["exercises"]
     assert len(calls) == 2 and pauses == [1]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "Warning: Rate limit hit (HTTP 429). Retrying in 1s (attempt 1 of 3).\n")
+
+
+def test_http_429_honors_retry_after(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    limited = FakeResponse(429, {"error": {
+        "type": "rate_limit_exceeded", "code": "rate_limit_exceeded", "message": "Slow down."}})
+    limited.headers = {"Retry-After": "5"}
+    pauses = []
+    diagnostics = {}
+    post, calls = fake_post(limited, response_with(valid_reply()))
+    result = call_llm(build_llm_payload(grade, questions, answers), post=post,
+                      pause=pauses.append, diagnostics=diagnostics)
+    assert result == valid_reply()
+    assert len(calls) == 2 and pauses == [5]
+    assert diagnostics["http_status"] == 429
+    assert diagnostics["error_code"] == "rate_limit_exceeded"
+    assert diagnostics["retry_after"] == 5
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "Warning: Rate limit hit (HTTP 429). Retrying in 5s (attempt 1 of 3).\n")
+
+
+def test_http_429_insufficient_quota_stops(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    limited = FakeResponse(429, {"error": {
+        "type": "insufficient_quota", "code": "insufficient_quota",
+        "message": f"Quota exceeded. {SECRET}"}})
+    pauses = []
+    diagnostics = {}
+    post, calls = fake_post(limited, response_with(valid_reply()))
+    with pytest.raises(LLMError) as caught:
+        call_llm(build_llm_payload(grade, questions, answers), post=post,
+                 pause=pauses.append, diagnostics=diagnostics)
+    assert len(calls) == 1 and pauses == []
+    assert diagnostics["http_status"] == 429
+    assert diagnostics["error_code"] == "insufficient_quota"
+    expected = ("Error [LLM_QUOTA_EXHAUSTED]: OpenAI reports no remaining quota "
+                "(insufficient_quota). Retrying won't help. Check billing and credits, "
+                "then run again.")
+    assert_llm_error(caught, capsys, ERROR_QUOTA_EXHAUSTED, expected)
+    assert SECRET not in str(caught.value)
+    assert SECRET not in (diagnostics["error_message"] or "")
+
+
+def test_http_429_long_retry_after_stops(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    limited = FakeResponse(429, {"error": {"code": "rate_limit_exceeded"}})
+    limited.headers = {"Retry-After": "120"}
+    pauses = []
+    diagnostics = {}
+    post, calls = fake_post(limited, response_with(valid_reply()))
+    with pytest.raises(LLMError) as caught:
+        call_llm(build_llm_payload(grade, questions, answers), post=post,
+                 pause=pauses.append, diagnostics=diagnostics)
+    assert len(calls) == 1 and pauses == []
+    assert diagnostics["retry_after"] == 120
+    expected = ("Error [LLM_RATE_LIMITED]: OpenAI asked to wait 120 seconds (HTTP 429), "
+                "above the 60-second limit. Wait a few minutes and run again.")
+    assert_llm_error(caught, capsys, ERROR_RATE_LIMITED, expected)
+
+
+def test_http_429_retry_limit(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    limited = FakeResponse(429, {"error": {"code": "rate_limit_exceeded"}})
+    post, calls = fake_post(limited, limited, limited)
+    with pytest.raises(LLMError) as caught:
+        call_llm(build_llm_payload(grade, questions, answers), post=post,
+                 pause=lambda seconds: None)
+    assert len(calls) == 3
+    expected = ("Error [LLM_RATE_LIMITED]: Still rate limited after 3 attempts. "
+                "Wait a few minutes and run again.")
+    lines = assert_llm_error(caught, capsys, ERROR_RATE_LIMITED, expected)
+    assert lines == [
+        "Warning: Rate limit hit (HTTP 429). Retrying in 1s (attempt 1 of 3).",
+        "Warning: Rate limit hit (HTTP 429). Retrying in 2s (attempt 2 of 3).",
+        expected,
+    ]
+
+
+# HTTP 5xx retries with a stderr warning and succeeds when the server recovers.
+@pytest.mark.parametrize("status", [500, 503])
+def test_http_5xx_then_success(openai_env, status, capsys):
+    grade, questions, answers = graded_sample()
+    pauses = []
+    post, calls = fake_post(FakeResponse(status), response_with(valid_reply()))
+    result = generate_student_exercises(grade, questions, answers, post=post, pause=pauses.append)
+    assert result == json.loads(valid_reply())["exercises"]
+    assert len(calls) == 2 and pauses == [1]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"Warning: OpenAI server error (HTTP {status}). Retrying in 1s (attempt 1 of 3).\n")
+
+
+def test_http_5xx_retry_limit(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    post, calls = fake_post(*(FakeResponse(503),) * 3)
+    pauses = []
+    with pytest.raises(LLMError) as caught:
+        call_llm(build_llm_payload(grade, questions, answers), post=post,
+                 pause=pauses.append)
+    assert len(calls) == 3 and pauses == [1, 2]
+    expected = ("Error [LLM_SERVER_ERROR]: OpenAI is unavailable after 3 attempts. "
+                "Nothing was sent to Notion.")
+    lines = assert_llm_error(caught, capsys, ERROR_SERVER_ERROR, expected)
+    assert lines == [
+        "Warning: OpenAI server error (HTTP 503). Retrying in 1s (attempt 1 of 3).",
+        "Warning: OpenAI server error (HTTP 503). Retrying in 2s (attempt 2 of 3).",
+        expected,
+    ]
+
+
+# Other non-2xx responses fail immediately and keep sanitized evidence details.
+def test_http_403_fails_immediately(openai_env, capsys):
+    grade, questions, answers = graded_sample()
+    diagnostics = {}
+    reply = FakeResponse(403, {"error": {"message": f"Forbidden. {SECRET}"}})
+    post, calls = fake_post(reply)
+    with pytest.raises(LLMError) as caught:
+        call_llm(build_llm_payload(grade, questions, answers), post=post,
+                 pause=lambda _: None, diagnostics=diagnostics)
+    assert len(calls) == 1
+    expected = ("Error [LLM_REQUEST_FAILED]: OpenAI returned HTTP 403. "
+                "See the saved evidence for details.")
+    assert_llm_error(caught, capsys, ERROR_REQUEST_FAILED, expected)
+    assert diagnostics["http_status"] == 403
+    assert diagnostics["error_message"] == "Forbidden. [redacted]"
+    assert SECRET not in str(caught.value)
+    assert SECRET not in str(diagnostics)
 
 
 # A missing key or model stops before any network boundary is called.
 @pytest.mark.parametrize("name", ["OPENAI_API_KEY", "OPENAI_MODEL"])
-def test_missing_configuration(openai_env, monkeypatch, name):
+def test_missing_configuration(openai_env, monkeypatch, name, capsys):
     monkeypatch.delenv(name)
     grade, questions, answers = graded_sample()
 
     def forbidden(*args, **kwargs):
         raise AssertionError("network boundary was called")
 
-    with pytest.raises(LLMError, match=f"Missing {name}"):
+    with pytest.raises(LLMError, match=f"Missing {name}") as caught:
         generate_student_exercises(grade, questions, answers, post=forbidden)
+    expected = f"Error [LLM_CONFIGURATION]: Missing {name}. Set it in .env and run again."
+    assert_llm_error(caught, capsys, ERROR_CONFIGURATION, expected)
 
 
 # Refusals and incomplete responses fail without retry or key leakage.
-@pytest.mark.parametrize("reply,match", [
+@pytest.mark.parametrize("reply,reason", [
     (FakeResponse(200, {"status": "completed", "output": [{"type": "message", "content": [
-        {"type": "refusal", "refusal": "cannot help"}]}]}), "refused"),
-    (FakeResponse(200, {"status": "incomplete", "output": []}), "incomplete or failed"),
+        {"type": "refusal", "refusal": "cannot help"}]}]}), "OpenAI refused the request."),
+    (FakeResponse(200, {"status": "incomplete", "output": []}),
+     "OpenAI response incomplete or failed."),
 ])
-def test_refused_or_incomplete(openai_env, reply, match):
+def test_refused_or_incomplete(openai_env, reply, reason, capsys):
     grade, questions, answers = graded_sample()
     post, calls = fake_post(reply)
-    with pytest.raises(LLMError, match=match) as caught:
+    with pytest.raises(LLMError) as caught:
         generate_student_exercises(grade, questions, answers, post=post)
     assert len(calls) == 1
+    expected = f"Error [LLM_OUTPUT_INVALID]: The model reply failed validation: {reason}"
+    assert_llm_error(caught, capsys, ERROR_OUTPUT_INVALID, expected)
     assert SECRET not in str(caught.value)
 
 
@@ -427,4 +650,7 @@ def test_no_key_leak_in_output(openai_env, capsys, caplog):
         except LLMError:
             pass
     captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Warning: Could not reach OpenAI (timeout)." in captured.err
+    assert "Error [LLM_UNREACHABLE]:" in captured.err
     assert SECRET not in captured.out + captured.err + caplog.text

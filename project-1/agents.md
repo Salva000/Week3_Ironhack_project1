@@ -67,3 +67,12 @@ Run from the project-1 folder:
 - No extra systems beyond the CSV source and the Notion destination.
 - No grading or scoring by the LLM.
 - No use of real student data.
+
+## 10. Error and output rules
+- Normal results go to stdout. Warnings and errors go to stderr only.
+- Format errors as one short line: `Error [CODE]: <what happened>. <next step>.`
+- Format retries as: `Warning: <what happened>. Retrying in <N>s (attempt <X> of <MAX>).`
+- Never print tracebacks, raw API responses, full headers or secrets. Save sanitized evidence before stopping.
+- Keep LLM retry policy unchanged: HTTP 400 fails immediately; quota 429 stops immediately; other 429 and 5xx retry at most 3 attempts; invalid model output is not retried.
+- Use these process exit codes: `0` success, `2` invalid input or arguments, `3` all LLM failures, `4` Notion delivery or connectivity failures.
+- Use the LLM error codes `LLM_REQUEST_REJECTED`, `LLM_QUOTA_EXHAUSTED`, `LLM_RATE_LIMITED`, `LLM_SERVER_ERROR`, `LLM_AUTH_FAILED`, `LLM_MODEL_NOT_FOUND`, `LLM_REQUEST_FAILED`, `LLM_UNREACHABLE`, `LLM_OUTPUT_INVALID` and `LLM_CONFIGURATION`.

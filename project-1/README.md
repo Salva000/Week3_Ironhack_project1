@@ -2,7 +2,7 @@
 
 This Ironhack project helps teachers identify which algebra skills need more practice. Python validates synthetic quiz responses, calculates weighted scores and prepares a teacher-reviewed report for Notion.
 
-**Start with the offline demo.** It uses one student, three questions and a saved LLM response. No API keys are needed. You can also grade all 20 students locally. Live LLM generation and full-class Notion delivery are still planned.
+**Start with the offline demo.** It uses one student, three questions and a saved LLM response. No API keys are needed. You can also grade all 20 students locally, or run an opt-in single-student live LLM check for S001. Full-class live generation and full-class Notion delivery are still planned.
 
 ## Setup on Windows
 
@@ -41,7 +41,7 @@ S001 earns one point for Q01, skips Q02 and answers Q04 incorrectly. Each skippe
 python -m pytest
 ```
 
-[pytest.ini](pytest.ini) selects the tests in `tests/`. They simulate Notion requests and make no LLM calls. Keep personal files outside `.pytest_tmp/` because pytest clears that directory when creating temporary fixtures.
+[pytest.ini](pytest.ini) selects the tests in `tests/`. They mock Notion and LLM requests and make no live API calls. Keep personal files outside `.pytest_tmp/` because pytest clears that directory when creating temporary fixtures.
 
 ### Grade the full class locally
 
@@ -65,12 +65,53 @@ pprint(results["class_summary"])
 
 The full quiz has 15 questions worth 30 points. Skips earn zero. Rejected-only questions are excluded from the student's maximum score and skill averages. Valid answers take precedence over rejected rows. Skill percentages count eligible questions equally, while student scores use question points. See [contracts.md](contracts.md) for details.
 
+## Optional live LLM run
+
+The live command currently runs only the synthetic S001 example. It validates and grades the example, builds the learning-support payload and prompt, makes one logical LLM request, validates the reply and builds a local report. It never publishes to Notion. Full-class live generation is still planned.
+
+Create `.env` from `.env.example` if needed, then set the OpenAI values in `project-1/.env`. Notion settings are not used by this command.
+
+| Variable | Purpose |
+|---|---|
+| `OPENAI_API_KEY` | Required API key. Never commit or print it. |
+| `OPENAI_MODEL` | Required model name; the example uses `gpt-5.4-mini`. |
+| `OPENAI_MAX_OUTPUT_TOKENS` | Optional output limit; the example uses `5000`. |
+| `OPENAI_USE_TEMPERATURE` | Set to `true` to send the fixed temperature `0.1`; otherwise it is omitted. |
+| `OPENAI_REASONING_EFFORT` | Optional `reasoning.effort` value. Allowed values are `none`, `minimal`, `low`, `medium`, `high` and `xhigh`; the example uses `low`. Leave unset to omit the field. |
+
+Run from `project-1`:
+
+```powershell
+python src/integration.py --live-student S001
+```
+
+The command prints the model, retry count and token usage to stdout when available. Transient timeouts, rate-limit HTTP 429 and HTTP 5xx responses use bounded retries with a `Warning: ... Retrying in <N>s (attempt <X> of 3).` line on stderr; `insufficient_quota` and invalid model output stop immediately. On 429, numeric `Retry-After` is respected up to 60 seconds.
+
+Errors go to stderr as one short `Error [CODE]: <what happened>. <next step>.` line, without a traceback, raw JSON or request headers.
+
+| Error code | Meaning | Exit code |
+|---|---|---:|
+| `LLM_REQUEST_REJECTED` | HTTP 400 rejected request or parameter | 3 |
+| `LLM_QUOTA_EXHAUSTED` | HTTP 429 reports no remaining quota | 3 |
+| `LLM_RATE_LIMITED` | HTTP 429 retries exhausted or wait above limit | 3 |
+| `LLM_SERVER_ERROR` | HTTP 5xx retries exhausted | 3 |
+| `LLM_AUTH_FAILED` | HTTP 401 rejected the API key | 3 |
+| `LLM_MODEL_NOT_FOUND` | HTTP 404 model not found | 3 |
+| `LLM_REQUEST_FAILED` | Any other non-2xx response | 3 |
+| `LLM_UNREACHABLE` | Timeout or connection failure | 3 |
+| `LLM_OUTPUT_INVALID` | Model reply failed validation | 3 |
+| `LLM_CONFIGURATION` | Missing or invalid OpenAI setting | 3 |
+
+Process exit codes are `0` for success, `2` for invalid input or arguments, `3` for LLM failures and `4` for Notion delivery or connectivity failures.
+
+Evidence is saved under `evidence_local/`, which is ignored by git. Each run stores the payload, prompt, raw reply, report and run metadata. If validation or the API call fails, the raw reply when available and sanitized error details are saved before the command stops. The prompt template is in [src/prompts/llm_prompt.md](src/prompts/llm_prompt.md), and the worked example is in [examples/prompt_example.json](examples/prompt_example.json).
+
 ## Optional Notion setup and delivery
 
 1. Create or select an internal Notion integration in the workspace containing **Teacher Reports**. Enable read access and, for page creation, insert access.
 2. Connect the integration to the parent page. Confirm that only teachers can access it because the report includes solutions.
 3. Create the local configuration if needed. In PowerShell run `if (-not (Test-Path .env)) { Copy-Item .env.example .env }`.
-4. Set `NOTION_API_KEY` to the integration token and `NOTION_PARENT_PAGE_ID` to the parent page ID in `.env`. Use the ID alone without the rest of the URL. Leave `OPENAI_API_KEY` unset for this demo. Never commit or share `.env`.
+4. Set `NOTION_API_KEY` to the integration token and `NOTION_PARENT_PAGE_ID` to the parent page ID in `.env`. Use the ID alone without the rest of the URL. OpenAI settings are only needed for the live LLM command, not the offline sample or Notion demo. Never commit or share `.env`.
 
 | Command | Effect |
 |---|---|
@@ -110,7 +151,7 @@ flowchart TD
 | Crossing | Control |
 |---|---|
 | CSV to Python | Validate fields, references and duplicates before grading. |
-| Python to LLM (planned) | Send only eligible questions for one synthetic student. Omit scores and rejected rows. |
+| Python to LLM (live command) | Send only eligible questions for one synthetic student. Omit scores and rejected rows. Retry only transient failures. |
 | Saved or generated response to Python | Check JSON structure, eligibility, metadata, practice pairs and solutions. |
 | Python to Notion | Require explicit publication, check for an existing page and verify delivery. |
 
@@ -173,7 +214,7 @@ Keep the local database private and outside version control. Separate installati
 **In scope**
 - One real problem: turning quiz results into a teacher-reviewed report of feedback and practice exercises.
 - Two systems: synthetic CSV files (source) and the Notion API (destination).
-- One planned LLM call per student with incorrect or skipped answers. Python alone determines grades and eligibility.
+- One LLM call per student with incorrect or skipped answers. Python alone determines grades and eligibility. The current live command supports one synthetic student; full-class orchestration is planned.
 - One topic area (high-school algebra), 5 skills, 15 multiple-choice questions, 20 synthetic students.
 - A complete happy path and tests for the six required failure cases.
 - Public, synthetic data only. Credentials in environment variables.

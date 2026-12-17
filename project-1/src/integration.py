@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from time import sleep
@@ -13,12 +14,16 @@ from dotenv import load_dotenv
 
 if __package__:
     from .grading import grade_quiz
-    from .llm_transform import LLMError, build_llm_payload, build_prompt, call_llm
+    from .llm_transform import (ERROR_OUTPUT_INVALID, EXIT_DELIVERY, EXIT_INPUT, EXIT_LLM,
+                                EXIT_OK, LLMError, build_llm_payload, build_prompt, call_llm,
+                                fail)
     from .output_validation import build_report, validate_llm_response
     from .sample_report import EXAMPLES, sample_blocks, sample_inputs, sample_report
 else:
     from grading import grade_quiz
-    from llm_transform import LLMError, build_llm_payload, build_prompt, call_llm
+    from llm_transform import (ERROR_OUTPUT_INVALID, EXIT_DELIVERY, EXIT_INPUT, EXIT_LLM,
+                               EXIT_OK, LLMError, build_llm_payload, build_prompt, call_llm,
+                               fail)
     from output_validation import build_report, validate_llm_response
     from sample_report import EXAMPLES, sample_blocks, sample_inputs, sample_report
 
@@ -230,7 +235,9 @@ def run_live_student(student_id, folder=EVIDENCE, post=None, pause=None):
         metadata.update(status="validation_failed", error=str(exc))
         write_json(run_dir / "run.json", metadata)
         (run_dir / "error.txt").write_text(str(exc), encoding="utf-8")
-        raise LLMError(f"Live reply rejected: {exc}") from None
+        fail(ERROR_OUTPUT_INVALID,
+             f"The model reply failed validation: {exc}. "
+             f"The raw reply was saved to {run_dir / 'raw_reply.txt'}.")
     write_json(run_dir / "report.json", report)
     metadata["status"] = "validated"
     write_json(run_dir / "run.json", metadata)
@@ -292,9 +299,18 @@ def main():
             print(live_summary(report, run_dir, diagnostics, args.live_student))
         else:
             print(check_notion(args.create_test_page))
-    except (NotionError, LLMError, ValueError, OSError, KeyError) as exc:
-        raise SystemExit(str(exc)) from None
+    except LLMError as exc:
+        if not exc.reported:
+            print(str(exc), file=sys.stderr)
+        return exc.exit_code
+    except NotionError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_DELIVERY
+    except (ValueError, OSError, KeyError) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INPUT
+    return EXIT_OK
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
