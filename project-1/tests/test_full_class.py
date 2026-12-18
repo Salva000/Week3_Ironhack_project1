@@ -322,7 +322,7 @@ def test_full_class_publish_creates_page(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "configuration", lambda: ({}, parent))
     monkeypatch.setattr(api, "request", notion.request)
     monkeypatch.setattr(api, "sleep", Mock())
-    report, run_dir, metadata = api.run_full_class(folder=tmp_path, publish=True)
+    report, run_dir, metadata = api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert metadata["status"] == "delivered"
     assert metadata["run_id"].startswith(api.class_run_id(api.input_digests()) + "-")
     assert metadata["page_id"] in notion.pages
@@ -355,7 +355,7 @@ def test_publish_continues_when_chart_upload_fails(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(api, "configuration", lambda: ({}, parent))
     monkeypatch.setattr(api, "request", notion.request)
     monkeypatch.setattr(api, "sleep", Mock())
-    _, _, metadata = api.run_full_class(folder=tmp_path, publish=True)
+    _, _, metadata = api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert metadata["status"] == "delivered"
     assert metadata["charts"] == 0
     page = notion.pages[metadata["page_id"]]
@@ -441,11 +441,11 @@ def test_second_publish_same_inputs_generates_new_page(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "configuration", lambda: ({}, parent))
     monkeypatch.setattr(api, "request", notion.request)
     monkeypatch.setattr(api, "sleep", Mock())
-    _, first_dir, first = api.run_full_class(folder=tmp_path, publish=True)
+    _, first_dir, first = api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert first["status"] == "delivered"
     assert len(calls) == 20
 
-    _, second_dir, second = api.run_full_class(folder=tmp_path, publish=True)
+    _, second_dir, second = api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert second["status"] == "delivered"
     assert second["page_id"] != first["page_id"]
     assert second["run_id"] != first["run_id"]
@@ -507,7 +507,7 @@ def test_uncertain_create_reconciles_without_second_create(monkeypatch, tmp_path
         return notion.request(headers, method, route, **kwargs)
 
     monkeypatch.setattr(api, "request", timed_out_request)
-    _, _, metadata = api.run_full_class(folder=tmp_path, publish=True)
+    _, _, metadata = api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert metadata["status"] == "delivered"
     assert metadata["page_id"] in notion.pages
     assert len(calls) == 20
@@ -530,7 +530,7 @@ def test_partial_append_is_recorded_and_page_retained(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "sleep", Mock())
     notion.fail_append = True
     with pytest.raises(api.NotionError) as caught:
-        api.run_full_class(folder=tmp_path, publish=True)
+        api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert caught.value.code == api.NOTION_PUBLISH_PARTIAL
     assert caught.value.batch == 2
     assert len(notion.pages) == 1
@@ -543,6 +543,11 @@ def test_partial_append_is_recorded_and_page_retained(monkeypatch, tmp_path):
     assert row["status"] == "partial"
     assert row["page_id"] == page_id
     assert row["failed_batch"] == 2
+    record = json.loads((run_dir / "destination.json").read_text(encoding="utf-8"))
+    assert record["status"] == "partial"
+    assert record["verified"] is False
+    assert record["page_id"] == page_id
+    assert record["failed_batch"] == 2
 
 
 # A second worker cannot claim a delivery key that is already in progress.
@@ -567,7 +572,7 @@ def test_publish_in_progress_stops_before_llm_or_notion(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "call_llm", Mock(side_effect=AssertionError("LLM called")))
     monkeypatch.setattr(api, "request", Mock(side_effect=AssertionError("Notion called")))
     with pytest.raises(api.NotionError) as caught:
-        api.run_full_class(folder=tmp_path, publish=True)
+        api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert caught.value.code == api.NOTION_DELIVERY_IN_PROGRESS
 
 
@@ -576,7 +581,8 @@ def test_publish_rejects_explicit_evidence(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "call_llm", Mock(side_effect=AssertionError("LLM called")))
     monkeypatch.setattr(api, "configuration", Mock(side_effect=AssertionError("Notion called")))
     with pytest.raises(ValueError, match="only available for dry runs"):
-        api.run_full_class(folder=tmp_path, publish=True, evidence=tmp_path)
+        api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path,
+                           evidence=tmp_path)
 
 
 # Output validation failure on the publish path never creates a page.
@@ -593,9 +599,102 @@ def test_publish_refused_when_output_validation_fails(monkeypatch, tmp_path):
     notion = FakeNotion()
     monkeypatch.setattr(api, "request", notion.request)
     with pytest.raises(api.LLMError) as caught:
-        api.run_full_class(folder=tmp_path, publish=True)
+        api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
     assert caught.value.code == "LLM_OUTPUT_INVALID"
     assert not notion.pages
     assert not [call for call in notion.calls
                 if call[0] == "POST" and call[1] == "pages"]
     assert api.get_delivery(api.delivery_db_path(tmp_path), parent, run_key) is None
+
+
+# Published runs save request, response and destination record in the published folder.
+def test_publish_writes_evidence_to_published_folder(monkeypatch, tmp_path):
+    calls = []
+    notion = FakeNotion()
+    parent = str(uuid4())
+    dry_root = tmp_path / "dry"
+    publish_root = tmp_path / "published"
+    dry_root.mkdir()
+    monkeypatch.setattr(api, "call_llm", fake_llm(calls))
+    monkeypatch.setattr(api, "configuration", lambda: ({}, parent))
+    monkeypatch.setattr(api, "request", notion.request)
+    monkeypatch.setattr(api, "sleep", Mock())
+    report, run_dir, metadata = api.run_full_class(
+        folder=dry_root, publish=True, published_folder=publish_root)
+    assert run_dir.parent == publish_root
+    assert list(dry_root.iterdir()) == []
+    assert (publish_root / "delivery_state.sqlite3").is_file()
+    assert (run_dir / "blocks.json").is_file()
+    for name in ("payload.json", "prompt.txt", "raw_reply.txt"):
+        assert (run_dir / "S001" / name).is_file()
+    record = json.loads((run_dir / "destination.json").read_text(encoding="utf-8"))
+    assert record["run_id"] == metadata["run_id"]
+    assert record["title"] == api.REPORT_TITLE
+    assert record["parent_page_id"] == parent
+    assert record["page_id"] == metadata["page_id"]
+    assert record["status"] == "delivered"
+    assert record["verified"] is True
+    assert record["blocks"] == metadata["blocks"] > 100
+    assert "failed_batch" not in record
+    assert record["recorded_at"].endswith("Z")
+
+
+# Dry runs stay in the dry-run folder and do not write a destination record.
+def test_dry_run_saves_evidence_in_dry_run_folder(monkeypatch, tmp_path):
+    calls = []
+    dry_root = tmp_path / "dry"
+    publish_root = tmp_path / "published"
+    dry_root.mkdir()
+    monkeypatch.setattr(api, "call_llm", fake_llm(calls))
+    monkeypatch.setattr(api, "request",
+                        Mock(side_effect=AssertionError("Notion was called")))
+    report, run_dir, metadata = api.run_full_class(
+        folder=dry_root, published_folder=publish_root)
+    assert run_dir.parent == dry_root
+    assert (run_dir / "run.json").is_file()
+    assert (run_dir / "blocks.json").is_file()
+    assert not (run_dir / "destination.json").exists()
+    assert not publish_root.exists()
+    assert metadata["status"] == "validated"
+
+
+# A verification failure still records the created destination page.
+def test_verification_failure_records_destination(monkeypatch, tmp_path):
+    calls = []
+    notion = FakeNotion()
+    parent = str(uuid4())
+    monkeypatch.setattr(api, "call_llm", fake_llm(calls))
+    monkeypatch.setattr(api, "configuration", lambda: ({}, parent))
+    monkeypatch.setattr(api, "request", notion.request)
+    monkeypatch.setattr(api, "sleep", Mock())
+    monkeypatch.setattr(api, "verify_report", Mock(side_effect=api.NotionError(
+        "Same title but different content. Review in Notion.",
+        code=api.NOTION_VERIFY_FAILED)))
+    with pytest.raises(api.NotionError) as caught:
+        api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
+    assert caught.value.code == api.NOTION_VERIFY_FAILED
+    run_dir, = tmp_path.glob("full_*")
+    record = json.loads((run_dir / "destination.json").read_text(encoding="utf-8"))
+    assert record["status"] == "verification_failed"
+    assert record["verified"] is False
+    assert record["page_id"] == next(iter(notion.pages))
+    row = api.get_delivery(api.delivery_db_path(tmp_path), parent, record["run_id"])
+    assert row["status"] == "uncertain"
+
+
+# A failed create with no page still records the failed destination attempt.
+def test_delivery_failure_records_destination(monkeypatch, tmp_path):
+    calls = []
+    parent = str(uuid4())
+    monkeypatch.setattr(api, "call_llm", fake_llm(calls))
+    monkeypatch.setattr(api, "configuration", lambda: ({}, parent))
+    monkeypatch.setattr(api, "request", Mock(side_effect=api.NotionError(
+        "Notion returned HTTP 400.", code=api.NOTION_REQUEST_FAILED)))
+    with pytest.raises(api.NotionError) as caught:
+        api.run_full_class(folder=tmp_path, publish=True, published_folder=tmp_path)
+    assert caught.value.code == api.NOTION_REQUEST_FAILED
+    run_dir, = tmp_path.glob("full_*")
+    record = json.loads((run_dir / "destination.json").read_text(encoding="utf-8"))
+    assert record["status"] == "delivery_failed"
+    assert record["verified"] is False
+    assert record["page_id"] is None

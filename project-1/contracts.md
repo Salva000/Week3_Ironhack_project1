@@ -284,9 +284,12 @@ In this illustration, all three questions assess linear equations. S001 answers 
 Reject an exercise for Q01 if S001 answered it correctly. Also reject an exercise for Q03 if that question was excluded under Section 1.5, a Q02 practice pair missing either worked solution, or a null/non-string `topic_explanation` or a missing first refresher for its skill. A repeated non-empty `topic_explanation` on a later exercise for the same skill is normalized to `""`, not rejected.
 
 ### 3.6 Traceability
-Python attaches the source `submission_id` for an incorrect answer. For a skipped question, use `submission_id: null` because no response row exists. Trace it through the quiz, `student_id` and answer-key `question_id`. Keep requests, responses and the Notion page ID in teacher-restricted evidence files.
+Python attaches the source `submission_id` for an incorrect answer. For a skipped question, use `submission_id: null` because no response row exists. Trace it through the quiz, `student_id` and answer-key `question_id`.
+
+Keep the request (payload and prompt), the response (raw reply) and the final destination record in teacher-restricted evidence files. Dry runs and `--live-student` save under `evidence_local/`; runs published to Notion save under `evidence_published/full_<timestamp>/`. Each published folder includes `destination.json` with the title, parent page ID, page ID, run ID, delivery status, verification flag, block count and timestamp, plus the failed batch for partial deliveries. Published evidence contains real Notion page IDs and must stay teacher-restricted.
 
 ### 3.7 Failure handling
 - If input validation returns `can_grade = false`, return the validation errors and `stop_reason`. Do not grade, call the LLM or create a Notion page. The teacher must resolve answer-key conflicts before grading resumes.
 - Notion API failure: retry with backoff, then stop with a clear error. Nothing partial is sent.
 - Duplicate run: detected and skipped with a message.
+- Every publish outcome records a destination record. Partial, uncertain, failed or unverified delivery writes `destination.json` with `verified: false` and the page ID when one exists.

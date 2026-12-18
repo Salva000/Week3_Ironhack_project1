@@ -4,9 +4,11 @@ This Ironhack project helps teachers identify which algebra skills need more pra
 
 **Start with the offline demo.** It uses one student, three questions and a saved LLM response. No API keys are needed. You can also grade all 20 students locally, run an opt-in single-student live LLM check for S001, or generate the full-class report with live OpenAI calls and optionally publish it to Notion.
 
-## Setup on Windows
+## Setup
 
-Open PowerShell at the repository root. The project was tested with Python 3.14.6. Skip the second command if the project already has a working virtual environment.
+Open a terminal at the repository root. The project was tested with Python 3.14.6. Skip the second command if the project already has a working virtual environment.
+
+PowerShell (Windows):
 
 ```powershell
 Set-Location project-1
@@ -15,13 +17,24 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Run the remaining commands from `project-1`. Reactivate the environment in each new terminal. If PowerShell blocks activation, replace `python` in the install and run commands with `.\.venv\Scripts\python.exe`. In VS Code, select that executable using **Python: Select Interpreter**.
+Bash (macOS/Linux):
+
+```bash
+cd project-1
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Run the remaining commands from `project-1`. Reactivate the environment in each new terminal. If PowerShell blocks activation, replace `python` in the install and run commands with `.\.venv\Scripts\python.exe`; in bash use `.venv/bin/python` instead. In VS Code, select that executable using **Python: Select Interpreter**.
 
 ## Run offline
 
+The `python ...` commands in this section work the same in PowerShell and bash.
+
 ### Verify the sample
 
-```powershell
+```text
 python src/integration.py --sample
 ```
 
@@ -37,7 +50,7 @@ S001 earns one point for Q01, skips Q02 and answers Q04 incorrectly. Each skippe
 
 ### Run the tests
 
-```powershell
+```text
 python -m pytest
 ```
 
@@ -45,7 +58,9 @@ python -m pytest
 
 ### Grade the full class locally
 
-Run this PowerShell snippet to print the class summary without publishing anything.
+Run this snippet to print the class summary without publishing anything.
+
+PowerShell:
 
 ```powershell
 @'
@@ -61,6 +76,24 @@ results = grade_quiz(inputs)
 print("Rejected rows:", results["rejected_rows_count"])
 pprint(results["class_summary"])
 '@ | python -
+```
+
+Bash:
+
+```bash
+python - <<'PY'
+from pprint import pprint
+from src.input_validation import validate_inputs
+from src.grading import grade_quiz
+
+inputs = validate_inputs("data/quiz_questions.csv", "data/student_responses.csv")
+if not inputs["can_grade"]:
+    pprint(inputs["errors"])
+    raise SystemExit(inputs["stop_reason"])
+results = grade_quiz(inputs)
+print("Rejected rows:", results["rejected_rows_count"])
+pprint(results["class_summary"])
+PY
 ```
 
 The full quiz has 15 questions worth 30 points. Skips earn zero. Rejected-only questions are excluded from the student's maximum score and skill averages. Valid answers take precedence over rejected rows. Skill percentages count eligible questions equally, while student scores use question points. See [contracts.md](contracts.md) for details.
@@ -81,7 +114,7 @@ Create `.env` from `.env.example` if needed, then set the OpenAI values in `proj
 
 Run from `project-1`:
 
-```powershell
+```text
 python src/integration.py --live-student S001
 ```
 
@@ -119,26 +152,28 @@ Notion delivery errors use the same `Error [CODE]: ...` stderr format and exit c
 | `NOTION_REQUEST_FAILED` | Other confirmed Notion request failure |
 | `NOTION_CONFIGURATION` | Missing or invalid Notion setting |
 
-Evidence is saved under `evidence_local/`, which is ignored by git. Each run stores the payload, prompt, raw reply, report and run metadata. If validation or the API call fails, the raw reply when available and sanitized error details are saved before the command stops. The prompt template is in [src/prompts/llm_prompt.md](src/prompts/llm_prompt.md), and the worked example is in [examples/prompt_example.json](examples/prompt_example.json).
+Evidence for dry runs and `--live-student` is saved under `evidence_local/`, which is ignored by git. Each run stores the payload, prompt, raw reply, report and run metadata. If validation or the API call fails, the raw reply when available and sanitized error details are saved before the command stops. Published full-class runs store their evidence under `evidence_published/` instead (see below); that folder is kept in the project (not gitignored) as the end-to-end evidence deliverable and contains real Notion page IDs, so keep it teacher-restricted. The prompt template is in [src/prompts/llm_prompt.md](src/prompts/llm_prompt.md), and the worked example is in [examples/prompt_example.json](examples/prompt_example.json).
 
 ### Generate and optionally publish the full class
 
 Run from `project-1`:
 
-```powershell
+```text
 python src/integration.py --full-class
 python src/integration.py --full-class --publish
 ```
 
-Both commands read `data/quiz_questions.csv` and `data/student_responses.csv`. They stop before any LLM call if input validation blocks grading. Perfect-score students receive zero LLM calls; every other student receives one logical LLM request, for up to 20 calls on the current data. The run stops before Notion delivery if any reply fails validation. Every invocation generates a fresh timestamped `evidence_local/full_<timestamp>/` directory with per-student payloads, prompts, replies, reports and a `run.json` summary.
+Both commands read `data/quiz_questions.csv` and `data/student_responses.csv`. They stop before any LLM call if input validation blocks grading. Perfect-score students receive zero LLM calls; every other student receives one logical LLM request, for up to 20 calls on the current data. The run stops before Notion delivery if any reply fails validation. Every invocation generates a fresh timestamped evidence directory with per-student payloads, prompts, replies, reports and a `run.json` summary: dry runs use `evidence_local/full_<timestamp>/`, while `--publish` runs use `evidence_published/full_<timestamp>/` together with `evidence_published/delivery_state.sqlite3`.
 
 `--full-class` is a dry run: it generates and validates the whole report (or loads and revalidates the folder given with `--evidence`) and prints the student count, exercise count, token usage, block count and evidence path, without requiring Notion settings or writing to Notion. It ends with `No Notion page created.`.
 
-`--full-class --publish` always makes fresh LLM calls for every eligible student, validates the replies, saves a new evidence folder and publishes one new teacher-only report page. It never reuses previous evidence and never skips a run because the same inputs were published before. Repeated commands with identical inputs therefore create separate report pages with separate LLM output. `--evidence PATH` is available only for dry-run revalidation with `--full-class`; combining it with `--publish` is rejected. `--publish-full-class` remains a deprecated alias for `--full-class --publish`.
+`--full-class --publish` always makes fresh LLM calls for every eligible student, validates the replies, saves a new evidence folder under `evidence_published/` and publishes one new teacher-only report page. It never reuses previous evidence and never skips a run because the same inputs were published before. Repeated commands with identical inputs therefore create separate report pages with separate LLM output. `--evidence PATH` is available only for dry-run revalidation with `--full-class`; combining it with `--publish` is rejected. `--publish-full-class` remains a deprecated alias for `--full-class --publish`.
+
+Each published run folder records the request (`payload.json`, `prompt.txt`, `blocks.json`), the response (`raw_reply.txt`), and the final destination record (`destination.json` alongside `report.json` and `run.json`). `destination.json` stores the title, parent page ID, page ID, run ID, delivery status, verification flag, block count, timestamp and, for partial deliveries, the failed batch. It is also written with `verified: false` when publishing is partial, uncertain, failed or fails verification. Published evidence contains real Notion page IDs and must stay teacher-restricted.
 
 In an interactive terminal, both full-class commands show LLM progress on stderr while each student is processed: `[ 3/20] S003 | LLM generating feedback... 12.4s`, replaced by `[ 3/20] S003 | validated (12.4s)` on success, followed by `LLM generation complete: 20/20 validated. Preparing report...`. The spinner pauses for retry warnings and is disabled when stderr is redirected or `TERM=dumb`, so stdout and captured logs stay clean.
 
-The published teacher page is laid out as a dashboard: a three-column KPI row, native skill and score tables, per-student skill progress bars, colored support and review callouts, and a separate teacher-only worked-solutions section. During publishing, three PNG charts are generated with `matplotlib` into `evidence_local/full_<timestamp>/charts/` and uploaded through the Notion File Upload API: class skill mastery, score distribution, and a student-by-skill mastery heatmap. Chart generation and upload are best-effort; if either fails, the page still publishes using the native layout and tables.
+The published teacher page is laid out as a dashboard: a three-column KPI row, native skill and score tables, per-student skill progress bars, colored support and review callouts, and a separate teacher-only worked-solutions section. During publishing, three PNG charts are generated with `matplotlib` into `evidence_published/full_<timestamp>/charts/` and uploaded through the Notion File Upload API: class skill mastery, score distribution, and a student-by-skill mastery heatmap. Chart generation and upload are best-effort; if either fails, the page still publishes using the native layout and tables.
 
 The page title stays `Quiz Report – QUIZ001`. Each invocation gets a unique run ID: `QUIZ001-<sha256 of quiz_questions.csv>-<sha256 of student_responses.csv>-<UTC timestamp>-<random token>`. The full run ID is the first body block. Content order is: class summary with students, questions, max points, rejected rows, skill percentages, students needing support and perfect-score students; one section per student with score, skills, traceability and student material; one clearly separated teacher-only worked-solutions section grouped per student; and a final review note. Every exercise includes student ID, question ID and submission ID (or `null` for a skip). Within an exercise, the specific correction is followed by a blue `Topic refresher` callout when present and then by the two numbered practice questions. Topic refreshers and their textbook/page references are LLM-generated illustrations and must be checked by the teacher.
 
@@ -149,13 +184,13 @@ Notion delivery:
 - Progress is written to stderr: `Publishing batch 3/10 (100 blocks)...`. Success is written to stdout: `Published: <page id> | blocks: <n> | run: <short id>`.
 - If an append fails midway, the partial page is retained, delivery is marked partial with the failed batch, and no second page is created by that invocation. If creation times out or is uncertain, the invocation reconciles by searching Notion for its unique run ID before any retry; it never blindly re-creates the page. Verification failures are also stopped for manual review.
 
-Delivery state is stored in `evidence_local/delivery_state.sqlite3`, ignored by git, with a unique key on parent page ID and run ID. Each successful invocation records its own delivered attempt. See [Full-report delivery tracking](#full-report-delivery-tracking) for claim, reconciliation and failure behavior.
+Delivery state is stored in `evidence_published/delivery_state.sqlite3`, with a unique key on parent page ID and run ID. Each successful invocation records its own delivered attempt. See [Full-report delivery tracking](#full-report-delivery-tracking) for claim, reconciliation and failure behavior.
 
 ## Optional Notion setup and delivery
 
 1. Create or select an internal Notion integration in the workspace containing **Teacher Reports**. Enable read access and, for page creation, insert access.
 2. Connect the integration to the parent page. Confirm that only teachers can access it because the report includes solutions.
-3. Create the local configuration if needed. In PowerShell run `if (-not (Test-Path .env)) { Copy-Item .env.example .env }`.
+3. Create the local configuration if needed. In PowerShell run `if (-not (Test-Path .env)) { Copy-Item .env.example .env }`; in bash run `[ -f .env ] || cp .env.example .env`.
 4. Set `NOTION_API_KEY` to the integration token and `NOTION_PARENT_PAGE_ID` to the parent page ID in `.env`. Use the ID alone without the rest of the URL. For `--full-class --publish`, set `OPENAI_API_KEY` as well because every publish run generates fresh LLM output. Offline sample and Notion demo commands do not need an OpenAI key. Never commit or share `.env`.
 
 | Command | Effect |
@@ -163,8 +198,8 @@ Delivery state is stored in `evidence_local/delivery_state.sqlite3`, ignored by 
 | `python src/integration.py` | Check authentication and parent access, then look for the connectivity test page. Read-only. |
 | `python src/integration.py --create-test-page` | Create **Ironhack - Notion connectivity test** if absent and verify its parent. |
 | `python src/integration.py --publish-sample` | Validate the sample, create **Quiz Report – QUIZ001** if absent and verify the page contents. |
-| `python src/integration.py --full-class` | Generate and validate the full-class report with live LLM calls; save evidence only. |
-| `python src/integration.py --full-class --publish` | Generate fresh LLM output for every eligible student, validate it, and create a new Notion report page every time. |
+| `python src/integration.py --full-class` | Generate and validate the full-class report with live LLM calls; save dry-run evidence in `evidence_local/` only. |
+| `python src/integration.py --full-class --publish` | Generate fresh LLM output for every eligible student, validate it, create a new Notion report page every time, and save the request, response and destination record in `evidence_published/`. |
 | `python src/integration.py --full-class --evidence PATH` | Revalidate raw replies from `PATH` for an offline dry run; cannot be combined with `--publish`. |
 | `python src/integration.py --publish-full-class` | Deprecated alias for `--full-class --publish`. |
 
@@ -224,7 +259,7 @@ flowchart TD
 
 ## Full-report delivery tracking
 
-The full-class publish command keeps delivery state in `evidence_local/delivery_state.sqlite3`, ignored by git. The SQLite table has a composite unique key on the configured parent page ID and the run ID, and stores status, page ID, block count, failed batch and timestamp. The publish path checks this state before any LLM call.
+The full-class publish command keeps delivery state in `evidence_published/delivery_state.sqlite3`. The SQLite table has a composite unique key on the configured parent page ID and the run ID, and stores status, page ID, block count, failed batch and timestamp. The publish path checks this state before any LLM call.
 
 ### Identifying a run
 
@@ -241,10 +276,10 @@ Use the pair of destination parent page ID and run ID as the delivery key. Every
 1. Stop if input validation blocks grading. Every publish invocation gets a new unique run ID before work starts.
 2. Claim the `(parent page ID, run ID)` key in a SQLite transaction before starting work. A second worker that finds an active claim stops without creating a page.
 3. Generate fresh LLM output for every eligible student and validate every reply. Never reuse older evidence for a publish run. Persist `pending_delivery` before sending the create request.
-4. Create one new report page, record its page ID and mark `delivered` only after verifying the parent, block count and content.
-5. Release the claim after a confirmed pre-delivery failure. After a timeout, crash or uncertain response in the current invocation, set `uncertain` and reconcile against Notion using the unique run ID before any retry. If creation succeeded but an append fails, mark `partial` with the failed batch and keep the existing page; that invocation never creates a second page. If delivery cannot be established, stop for manual verification.
+4. Create one new report page, record its page ID and verified status in `destination.json` and mark `delivered` only after verifying the parent, block count and content.
+5. Release the claim after a confirmed pre-delivery failure. After a timeout, crash or uncertain response in the current invocation, set `uncertain` and reconcile against Notion using the unique run ID before any retry. If creation succeeded but an append fails, mark `partial` with the failed batch and keep the existing page; that invocation never creates a second page. If delivery cannot be established, stop for manual verification. Every publish outcome writes `destination.json`, with `verified: false` for non-delivered outcomes.
 
-Keep the local database private and outside version control. Separate installations must share a delivery coordinator before running concurrently.
+Keep the evidence and delivery database teacher-restricted. `evidence_local/` stays outside version control; `evidence_published/` is the end-to-end evidence deliverable and contains real Notion page IDs, so never share it publicly. Separate installations must share a delivery coordinator before running concurrently.
 
 ### Acceptance checks
 
@@ -256,6 +291,7 @@ Keep the local database private and outside version control. Separate installati
 | Two workers claim the same key | Only one proceeds |
 | Creation times out and delivery remains uncertain | Reconcile the current invocation; no second create without a complete unique match |
 | Append fails midway | Partial page retained, failed batch recorded, no second page from that invocation |
+| Any publish outcome | `destination.json` records status, page ID when created, block count and `verified` flag |
 
 ## Scope limits
 

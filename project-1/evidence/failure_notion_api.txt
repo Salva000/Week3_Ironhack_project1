@@ -1,0 +1,13 @@
+============================= test session starts =============================
+platform win32 -- Python 3.14.6, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\sgarg\OneDrive\Desktop\Ironhack\Week3_project_work\week3_project.work\Week3_Ironhack_project1\project-1\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\sgarg\OneDrive\Desktop\Ironhack\Week3_project_work\week3_project.work\Week3_Ironhack_project1\project-1
+configfile: pytest.ini
+collecting ... collected 25 items / 21 deselected / 4 selected
+
+tests/test_integration.py::test_lookup_failure[401-1] PASSED             [ 25%]
+tests/test_integration.py::test_lookup_failure[403-1] PASSED             [ 50%]
+tests/test_integration.py::test_lookup_failure[404-1] PASSED             [ 75%]
+tests/test_integration.py::test_lookup_failure[503-3] PASSED             [100%]
+
+====================== 4 passed, 21 deselected in 0.15s =======================

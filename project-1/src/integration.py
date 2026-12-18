@@ -44,6 +44,7 @@ DATA = ROOT / "data"
 QUIZ_PATH = DATA / "quiz_questions.csv"
 RESPONSES_PATH = DATA / "student_responses.csv"
 EVIDENCE = ROOT / "evidence_local"
+PUBLISHED_EVIDENCE = ROOT / "evidence_published"
 DELIVERY_DB = EVIDENCE / "delivery_state.sqlite3"
 PAUSE_APPEND = 0.4
 MAX_PAYLOAD_BYTES = 450_000
@@ -632,6 +633,24 @@ def write_json(path, data):
     Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def destination_record(run_dir, parent, run_id, status, blocks=0, page_id=None,
+                       verified=False, failed_batch=None):
+    record = {
+        "run_id": run_id,
+        "title": REPORT_TITLE,
+        "parent_page_id": parent,
+        "page_id": page_id,
+        "status": status,
+        "verified": bool(verified),
+        "blocks": blocks,
+        "recorded_at": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"),
+    }
+    if failed_batch is not None:
+        record["failed_batch"] = failed_batch
+    write_json(Path(run_dir) / "destination.json", record)
+    return record
+
+
 def usage_text(usage):
     if not isinstance(usage, dict):
         return "tokens=unavailable"
@@ -922,7 +941,8 @@ def load_validated_evidence(evidence_dir, input_run_id, validation, grades, ques
 
 # Generate or reuse validated replies, then optionally publish one full-class report.
 def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
-                   delivery_db=None, evidence=None):
+                   delivery_db=None, evidence=None,
+                   published_folder=PUBLISHED_EVIDENCE):
     digests = input_digests()
     input_key = class_run_id(digests)
     run_key = new_run_id(digests)
@@ -939,7 +959,8 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
                for row in validation["responses"]["valid_rows"]}
     eligible = [student for student in grades["students"]
                 if student["needs_learning_support"]]
-    db_path = delivery_db_path(folder, delivery_db)
+    run_root = Path(published_folder) if publish else Path(folder)
+    db_path = delivery_db_path(run_root, delivery_db)
     headers = parent = None
     claimed = False
 
@@ -972,7 +993,7 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
             metadata.setdefault("model", None)
             metadata.setdefault("page_id", None)
         else:
-            run_dir = evidence_folder("full", folder)
+            run_dir = evidence_folder("full", run_root)
             metadata = {"run_id": run_key, "status": "started",
                         "students": len(grades["students"]),
                         "eligible_students": len(eligible), "calls": 0, "retries": 0,
@@ -1051,6 +1072,7 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
         error = "Input files changed during the run. No Notion page created."
         metadata.update(status="failed", error=error)
         write_json(run_dir / "run.json", metadata)
+        destination_record(run_dir, parent, run_key, "failed", blocks=len(blocks))
         (run_dir / "error.txt").write_text(error, encoding="utf-8")
         clear_delivery(db_path, parent, run_key)
         raise ValueError(error)
@@ -1066,12 +1088,16 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
             metadata.update(status="delivery_partial", error=exc.message,
                             page_id=exc.page_id)
             write_json(run_dir / "run.json", metadata)
+            destination_record(run_dir, parent, run_key, "partial", blocks=len(blocks),
+                               page_id=exc.page_id, failed_batch=exc.batch)
             (run_dir / "error.txt").write_text(
                 f"Error [{exc.code}]: {exc.message}", encoding="utf-8")
             raise
         if exc.uncertain:
             save_delivery(db_path, parent, run_key, "uncertain",
                           block_count=len(blocks))
+            destination_record(run_dir, parent, run_key, "uncertain",
+                               blocks=len(blocks))
             try:
                 child, complete = reconcile_report(
                     headers, parent, REPORT_TITLE, run_key, blocks)
@@ -1087,10 +1113,14 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
                 metadata.update(status="delivered", page_id=child,
                                 action="Full-class report created and verified.")
                 write_json(run_dir / "run.json", metadata)
+                destination_record(run_dir, parent, run_key, "delivered",
+                                   blocks=len(blocks), page_id=child, verified=True)
                 return report, run_dir, metadata
             if child:
                 save_delivery(db_path, parent, run_key, "partial", page_id=child,
                               block_count=len(blocks))
+                destination_record(run_dir, parent, run_key, "partial",
+                                   blocks=len(blocks), page_id=child)
                 raise NotionError(
                     "Create request was uncertain and the existing page is incomplete "
                     f"or differs. Page: {child}. Review in Notion; no second page created.",
@@ -1101,6 +1131,8 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
         clear_delivery(db_path, parent, run_key)
         metadata.update(status="delivery_failed", error=exc.message)
         write_json(run_dir / "run.json", metadata)
+        destination_record(run_dir, parent, run_key, "delivery_failed",
+                           blocks=len(blocks))
         (run_dir / "error.txt").write_text(
             f"Error [{exc.code}]: {exc.message}", encoding="utf-8")
         raise
@@ -1112,6 +1144,8 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
                       block_count=len(blocks))
         metadata.update(status="verification_failed", error=exc.message, page_id=child)
         write_json(run_dir / "run.json", metadata)
+        destination_record(run_dir, parent, run_key, "verification_failed",
+                           blocks=len(blocks), page_id=child)
         (run_dir / "error.txt").write_text(
             f"Error [{NOTION_VERIFY_FAILED}]: {exc.message}", encoding="utf-8")
         raise NotionError(
@@ -1124,6 +1158,8 @@ def run_full_class(folder=EVIDENCE, post=None, pause=None, publish=False,
     metadata.update(status="delivered", action="Full-class report created and verified.",
                     page_id=child)
     write_json(run_dir / "run.json", metadata)
+    destination_record(run_dir, parent, run_key, "delivered",
+                       blocks=len(blocks), page_id=child, verified=True)
     return report, run_dir, metadata
 
 
